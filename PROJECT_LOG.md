@@ -395,3 +395,8 @@ Repository state on 2026-11-22: `.gitignore` now ignores `data/` (which covers `
 - D300_C attempt `9qdylpyc` used micro-batch 8 and logged one completed update. The traceback shows an FFN forward allocation of 112 MiB failed with 23.06 GiB allocated by PyTorch. The successful run accumulated eight micro-batches of five sequences. All three final state dicts are present in `v4/tests/models/`.
 - **Projection from measured rates:** 20B tokens would take about 6.75 training-only days for D150_C or 11.49 for D300_C, a difference of 4.74 days before evaluation, checkpointing and downtime. These pilots measure one seed and 100M tokens per candidate.
 - **Recommendation from Codex:** use D150_C on the single 3090 given Gavin's concern about the extra training time. D300_C remains the best pilot at equal tokens. Gavin has not declared a final model or recipe.
+
+## 2026-11-30: optional gradient checkpointing added
+
+- `MiniK3` passes the `kda_attn`, `mla_attn`, and `ffn` checkpoint flags to each block. All default to off. Selected layers use PyTorch checkpointing with `use_reentrant=False` during training when gradients are enabled and the caller neither supplies nor requests a cache.
+- Codex checked flag propagation and checkpoint routing on CPU using a stand-in for KDA. End-to-end training with FLA on CUDA is untested. Loss and gradient agreement with checkpointing disabled, peak VRAM, and throughput have yet to be measured.

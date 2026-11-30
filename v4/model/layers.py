@@ -1,6 +1,7 @@
 import torch
 from torch import nn
 import torch.nn.functional as F
+from torch.utils.checkpoint import checkpoint
 from fla.ops.kda import fused_recurrent_kda, chunk_kda
 from fla.modules.conv import ShortConvolution
 import math
@@ -43,7 +44,6 @@ class KDA(nn.Module):
         self.o_norm = nn.RMSNorm(dv)
         self.g_proj = nn.Linear(d_model, dv*n_head, bias=False)
         self.o_proj = nn.Linear(dv*n_head, d_model, bias=False)
-
 
     def forward(
         self, x,
@@ -200,8 +200,10 @@ class FFN(nn.Module):
 
 
 class Block(nn.Module):
-    def __init__(self, cfg):
+    def __init__(self, cfg, checkpoint=None):
         super().__init__()
+
+        self.checkpoint = {} if checkpoint is None else checkpoint
 
         self.attns = nn.ModuleList([
             KDA(cfg.d_model, cfg.dk, cfg.dv, cfg.heads, cfg.g_min),
@@ -217,7 +219,8 @@ class Block(nn.Module):
         self.ffn_norms = nn.ModuleList([nn.RMSNorm(cfg.d_model) for _ in range(4)])
 
     def forward(self, x, cache=None, use_cache=False):
- 
+        can_checkpoint = self.training and torch.is_grad_enabled() and cache is None and not use_cache
+
         if cache is None:
             cache = [None, None, None, None]
 
@@ -229,25 +232,47 @@ class Block(nn.Module):
             if i < 3:
                 state, conv_state = cache[i] if cache[i] is not None else (None, None)
 
-                mixed, state, conv_state = self.attns[i](
-                    attn_input,
-                    initial_state=state,
-                    conv_state=conv_state,
-                    use_cache=use_cache,
-                )
+                if can_checkpoint and self.checkpoint.get("kda_attn", False):
+                    mixed, state, conv_state = checkpoint(
+                        self.attns[i], 
+                        attn_input,
+                        initial_state=state,
+                        conv_state=conv_state,
+                        use_cache=use_cache,
+                        use_reentrant=False
+                    )
+                else:
+                    mixed, state, conv_state = self.attns[i](
+                        attn_input,
+                        initial_state=state,
+                        conv_state=conv_state,
+                        use_cache=use_cache,
+                    )
 
                 new_cache.append((state, conv_state) if use_cache else None)
             else:
-                mixed, latent_cache = self.attns[i](
-                    attn_input,
-                    latent_cache=cache[i],
-                    use_cache=use_cache,
-                )
+                if can_checkpoint and self.checkpoint.get("mla_attn", False):
+                    mixed, latent_cache = checkpoint(
+                        self.attns[i],
+                        attn_input,
+                        latent_cache=cache[i],
+                        use_cache=use_cache,
+                        use_reentrant=False,
+                    )
+                else:
+                    mixed, latent_cache = self.attns[i](
+                        attn_input,
+                        latent_cache=cache[i],
+                        use_cache=use_cache,
+                    )
 
                 new_cache.append(latent_cache)
 
             x = x + mixed
-            x = x + self.ffns[i](self.ffn_norms[i](x))
+            if can_checkpoint and self.checkpoint.get("ffn", False):
+                x = x + checkpoint(self.ffns[i], checkpoint(self.ffn_norms[i], x, use_reentrant=False), use_reentrant=False)
+            else:
+                x = x + self.ffns[i](self.ffn_norms[i](x))
 
         return x, new_cache if use_cache else None
 
