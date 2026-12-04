@@ -8,13 +8,16 @@ from model.layers import Block
 from util import check_config
 
 class MiniK3(nn.Module):
-    def __init__(self, cfg: ModelConfig):
+    def __init__(self, cfg: ModelConfig, checkpoint=None):
         super().__init__()
         check_config(cfg)
 
         self.embedding = nn.Embedding(cfg.vocab_size, cfg.d_model)
 
-        self.blocks = nn.ModuleList([Block(cfg) for _ in range(cfg.layers // 4)])
+        self.checkpoint = dict(checkpoint or {})
+        self.blocks = nn.ModuleList([
+            Block(cfg, checkpoint=self.checkpoint) for _ in range(cfg.layers // 4)
+        ])
         self.final_norm = nn.RMSNorm(cfg.d_model)
 
         self.output = nn.Linear(cfg.d_model, cfg.vocab_size, bias=False)
