@@ -395,3 +395,13 @@ Repository state on 2026-11-22: `.gitignore` now ignores `data/` (which covers `
 - D300_C attempt `9qdylpyc` used micro-batch 8 and logged one completed update. The traceback shows an FFN forward allocation of 112 MiB failed with 23.06 GiB allocated by PyTorch. The successful run accumulated eight micro-batches of five sequences. All three final state dicts are present in `v4/tests/models/`.
 - **Projection from measured rates:** 20B tokens would take about 6.75 training-only days for D150_C or 11.49 for D300_C, a difference of 4.74 days before evaluation, checkpointing and downtime. These pilots measure one seed and 100M tokens per candidate.
 - **Recommendation from Codex:** use D150_C on the single 3090 given Gavin's concern about the extra training time. D300_C remains the best pilot at equal tokens. Gavin has not declared a final model or recipe.
+
+## 2026-11-30: grounded examples during cooldown and SFT
+
+Gavin favored diverse grounded examples with field-level "not specified" answers and deferred a copy head until copying errors are observed after SFT. Codex proposed an 80M-token shared prefix followed by two matched 20M cooldowns, one ordinary and one with 10% grounded tokens. Both receive identical answer-only SFT. Compare invented facts, correct supported answers and original-text validation loss on held-out data before and after SFT. The main-run candidate would apply the same fraction during the final 4B of 20B tokens, about 35 hours for that cooldown projected from the desktop D150_C pilot. The A/B experiment and fractions are proposals. No run was performed.
+
+## 2026-12-03: KLM chat reference and early token-superposition proposal
+
+Gavin identified MinimaLabs/KLM-1.6-Chat as a competitor and raised token-superposition training for D150_C. Codex reviewed the KLM card and TST paper and inspected the V4 pilot and fused loss path. The proposed comparison uses four-token bags for the first quarter of updates, followed by ordinary recovery. At matched updates a 100M-position pilot needs 175M raw tokens. Next checks would be loss/gradient agreement, projection cost, VRAM, and ordinary validation and copying after recovery. TST and the grounded cooldown remain separate proposals. Gavin also considered 600M grounded tokens (15% of a 4B cooldown). No configuration or training run changed.
+
+Refreshed the public README with the selected D150_C, matched pilot results, real training command, current sampling and checkpoint behavior, and the proposed experiments. [KLM card](https://huggingface.co/MinimaLabs/KLM-1.6-Chat) | [TST paper](https://arxiv.org/pdf/2605.06546)

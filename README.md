@@ -6,7 +6,7 @@ Mini-K3 is an independent PyTorch research project exploring Kimi-inspired archi
 
 The practical question is which ideas improve a useful small model under a limited training budget. The target behaviors are instruction following, rewriting, short summarization, copying names and numbers, following list constraints, and clean stopping.
 
-> **Status (2026-11-13):** The V4 model, Muon + AdamW optimizers, and WSD scheduler are implemented. Eight model configurations have been benchmarked, with three shortlisted. The pretraining sample has been downloaded and tokenized: 126.53M tokens stored as uint16, verified against every source document. The training loop, validation split, checkpoint/resume, evaluation, generation driver, and SFT remain to be built. No V4 language-quality result is available yet.
+> **Status (December 2026).** Gavin selected D150_C, a 158.7M-parameter dense hybrid, after four 100M-token pilots. In the matched comparison it processed 34,282 training tokens/s on one RTX 3090. The 20B-token run is planned. V4 currently has pilot weights and per-source validation losses. Generation and instruction tuning are future work.
 
 This is an educational research project and an independent implementation, with no affiliation with Moonshot AI.
 
@@ -19,7 +19,7 @@ This is an educational research project and an independent implementation, with 
 - Establish a dense FFN baseline before experimenting with MoE or AttnRes.
 - Use FLA for training and keep custom Triton kernels as educational references.
 
-No final model configuration or training recipe has been selected.
+D150_C is the selected configuration. The main-run training recipe is still open.
 
 ## Versions
 
@@ -28,7 +28,7 @@ No final model configuration or training recipe has been selected.
 | [`v1/`](v1/) | Early MoE experiments | Expert training and merging code |
 | [`v2/`](v2/) | Earlier end-to-end iteration | Model, data preparation, pretraining, SFT, sampling, optimizers, and design notes |
 | [`v3/`](v3/) | FLA-based architecture prototype | Hybrid KDA/MLA model, latent MoE, AttnRes, configuration, and synthetic benchmark |
-| [`v4/`](v4/) | Current development | Dense KDA/MLA model, optimizers, scheduler, throughput benchmarks, tokenizer, and sample preparation |
+| [`v4/`](v4/) | Current development | Dense KDA/MLA model, optimizers, scheduler, pilot training and validation, throughput benchmarks, tokenizer, and sample preparation |
 
 These versions are separate experiments. Their configurations, checkpoints, and entry points are not interchangeable.
 
@@ -65,27 +65,25 @@ With targets, the model returns a scalar fused linear cross-entropy loss with `i
 
 Caches are passed explicitly and are not stored on the model. FLA convolution caches may be mutated in place, so clone a cache before branching from a shared prefix. Causal behavior and full-sequence versus cached-decoding agreement still need recorded correctness checks.
 
-## Shortlisted models and measured throughput
+## Measured 100M-token pilots
 
-All eight candidate configurations remain in [`v4/tests/model_configs.json`](v4/tests/model_configs.json). The current shortlist is **D150_B, D150_C, and D300_C**.
+Three matched runs used the same sampled windows, seed, and fixed validation split on the desktop RTX 3090. Each ran 1,220 updates of 40 sequences at context 2,048. Validation loss is in nats per token, weighted by the intended 70/15/15 source mix. Training throughput excludes evaluation intervals. Elapsed time includes evaluation.
 
-Gavin's compiled desktop runs used synthetic tokens at context 2,048, BF16 autocast, optimizer steps, and one process per model/batch combination. The table shows the fastest tested batch for each shortlisted model, from [`throughput.md`](v4/tests/throughput/throughput.md).
+| Model | Parameters | Micro-batch | Validation loss | Training tokens/s | Elapsed |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| **D150_C** | **158,661,750** | **10** | **3.3532** | **34,282** | **52m 53s** |
+| D150_B | 152,893,890 | 10 | 3.3705 | 33,086 | 57m 47s |
+| D300_C | 298,734,066 | 5 | 3.2923 | 20,151 | 1h 29m 40s |
 
-| Candidate | Width | Mixer+FFN pairs | Heads | Parameters | Batch | Tokens/sec | Peak allocated GiB | Ideal 20B-token days |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| D150_B | 576 | 24 | 9 | 152,893,890 | 10 | 25,364.6 | 20.92 | 9.1 |
-| D150_C | 640 | 20 | 10 | 158,661,750 | 10 | 26,829.3 | 19.78 | 8.6 |
-| D300_C | 896 | 20 | 14 | 298,734,066 | 8 | 17,258.9 | 22.59 | 13.4 |
-
-Both D150 models hit OOM at batch 12. D300_C at batch 8 leaves little headroom for a real trainer. Ideal days exclude data loading, evaluation, checkpointing, and downtime. These measurements establish speed and memory use; model quality has not been compared yet.
+D300_C reached the lowest loss at equal tokens. Gavin chose D150_C for its shorter training time on one GPU. At the measured rates, 20B tokens projects to 6.75 training-only days for D150_C and 11.5 for D300_C. D150_C uses width 640, 20 mixer+FFN pairs, ten heads and FFN width 2,560. An earlier D150_C pilot with different settings reached 3.3456. [Pilot records](PROJECT_LOG.md) | [Candidate configurations](v4/tests/model_configs.json)
 
 ## Optimizers and scheduler
 
-[`init_optim`](v4/optimization/optim.py) returns PyTorch Muon and AdamW. Muon receives most matrices; AdamW receives the tied embedding, convolution weights, and vectors. RMSNorm gains and tagged decay parameters have zero weight decay.
+[`init_optim`](v4/optimization/optim.py) returns batched `CustomMuon` and PyTorch AdamW. Muon receives most matrices; AdamW receives the tied embedding, convolution weights, and vectors. RMSNorm gains and tagged decay parameters have zero weight decay.
 
 Current provisional defaults are Muon LR 0.01, momentum 0.95, weight decay 0.1; AdamW LR 0.001, betas (0.9, 0.95), weight decay 0; global gradient clipping at 1.0. These settings have not been tuned in learning pilots.
 
-[`WSDScheduler`](v4/optimization/scheduler.py) implements linear warmup, a constant phase, and `1 - sqrt(progress)` cooldown to zero. Phase lengths count optimizer updates. Each optimizer needs its own scheduler with the corresponding `base_lr`. The benchmark uses no LR warmup; it does not establish a long-run recipe. Optimizer and scheduler resume has not been exercised.
+[`WSDScheduler`](v4/optimization/scheduler.py) implements linear warmup, a constant phase, and `1 - sqrt(progress)` cooldown to zero. Phase lengths count optimizer updates. Each optimizer needs its own scheduler with the corresponding `base_lr`. The matched pilots used 100 warmup updates and 244 cooldown updates.
 
 ## Tokenizer and pretraining sample
 
@@ -102,13 +100,13 @@ The intended pretraining mix by tokens is **70% FineWeb-Edu (`sample-10BT`), 15%
 | Stack-Edu Python | 21,524 | 18,003,105 | 14.228% |
 | **Total** | **129,220** | **126,530,487** | **100%** |
 
-The sample was downloaded with a 125M proxy-token budget. The `sample-100M` directory name is approximate. Source sampling to enforce 70/15/15 has not been implemented.
+The sample was downloaded with a 125M proxy-token budget. The `sample-100M` directory name is approximate. The pilot picks a source independently for each training sequence with 70/15/15 probabilities.
 
 Tokenization processes each source separately in batches of up to 1,000 documents, appends one `<|endoftext|>` (ID 3) per document, and writes a flat binary stream with dtype `<u2` (little-endian uint16). No padding or truncation is configured. The three `.bin` files occupy 253,060,974 bytes, approximately 253 MB. `metadata.json` records token counts, the tokenizer path, and the EOT string.
 
 On 2026-11-13, every saved token was compared against re-tokenizing every source document plus its EOT. All three streams matched exactly, file sizes matched metadata, all IDs were valid, and EOT counts matched document counts. First, middle, and last documents per source also decoded exactly to the original text, including Python whitespace.
 
-There is no validation split yet. Packing, attention across document boundaries, and training-time source sampling remain to be implemented. EOT separators alone do not prevent attention across documents.
+At load time the pilot reserves 240 fixed validation windows per source at its tail, with the split immediately after an EOT. Training windows are sampled with replacement before the split. Attention and recurrent state can cross EOT boundaries inside a window.
 
 ## Getting started
 
@@ -154,6 +152,17 @@ tokens = np.memmap(
 
 The files have no header; supply the dtype when reading. Convert training batches to `torch.long` before passing them to the model.
 
+### Run a V4 training pilot
+
+After preparing all three token streams, check the overrides in the pilot entry point. It currently selects `D300_C` with micro-batch 5. To reproduce the selected D150_C configuration, set `train_cfg.model = "D150_C"` and `train_cfg.micro_batch = 10`. Create the checkpoint directory on a fresh checkout. [Pilot script](v4/tests/runs/sample_train.py)
+
+```bash
+python -c "from pathlib import Path; Path('tests/models').mkdir(parents=True, exist_ok=True)"
+python -m tests.runs.sample_train
+```
+
+With logging enabled, the script evaluates each source and logs to the W&B project `Mini-k3`. It saves final weights to `tests/models/<model>_<budget>.pt`, overwriting an existing file of the same name. Full training-state checkpoints and resume are still pending.
+
 ### Run the V4 synthetic benchmark
 
 ```bash
@@ -162,7 +171,7 @@ python -m tests.throughput.throughput
 
 Edit `runs` and `batch_sizes` at the top of [`throughput.py`](v4/tests/throughput/throughput.py). Run one model and one batch size per process: multiple configurations in one process previously hit the compiler recompile limit and fell back to eager execution. Results append to `v4/tests/throughput/throughput.md`.
 
-The benchmark includes BF16 autocast, backward, gradient clipping, both optimizers, and both schedulers. It is a synthetic performance probe. A complete V4 training or generation command is not available yet.
+The benchmark includes BF16 autocast, backward, gradient clipping, both optimizers, and both schedulers. It is a synthetic performance probe.
 
 ## Custom KDA kernels
 
@@ -172,22 +181,14 @@ The benchmark includes BF16 autocast, backward, gradient clipping, both optimize
 
 An earlier model is available at [gav6/mini-k3-125m-sft](https://huggingface.co/gav6/mini-k3-125m-sft). It uses its own generation code rather than the standard Transformers loading interface.
 
-That checkpoint is a research artifact. Instruction following, factual accuracy, repetition, and longer responses remain areas for improvement. Its results are separate from V4, which has not yet undergone pretraining.
+That checkpoint is a research artifact. Instruction following, factual accuracy, repetition, and longer responses remain areas for improvement. It is the released instruction-tuned checkpoint. V4 has completed short pretraining pilots.
 
-## Next steps
+## Before the main run
 
-- [x] Implement the dense KDA/MLA backbone, tied head, and explicit cache interfaces.
-- [x] Implement Muon + AdamW and WSD scheduling.
-- [x] Benchmark eight candidates and choose a shortlist.
-- [x] Download, tokenize, and verify the pretraining sample.
-- [ ] Add GPU observability to investigate system bottlenecks.
-- [ ] Reserve validation documents and implement packing and source sampling.
-- [ ] Verify causality, full-sequence versus cached decoding, and safe cache branching.
-- [ ] Check finite losses/gradients, fixed-data overfitting, fused CE, and compiled/eager agreement.
-- [ ] Build training, checkpointing, and resume, including RNG and data position.
-- [ ] Run learning pilots and tune optimizer rates before the main run.
-- [ ] Build evaluation, generation, and SFT; check copying, constraints, summarization, and stopping.
-- [ ] Explore MoE and AttnRes as separate later ablations.
+- Verify causality, cache agreement, tied-weight loss and gradients, and compiled/eager agreement. Implement and test full checkpoint/resume.
+- Measure seed variation, tune learning rates and weight decay, and build a generation evaluation for copying, rewriting, constraints, and stopping.
+
+Two training experiments are under consideration. Early **token-superposition training** would group adjacent tokens into bags, then return to ordinary next-token training. The pilot would measure standard validation loss after recovery, wall time, raw tokens consumed and exact copying. A separate **grounded-data cooldown** would mix source documents and fact-preserving continuations into late pretraining, then compare both branches after identical instruction tuning. Olmicro provides base checkpoints for comparison, while KLM-1.6-Chat is a potential reference for instruction-following behavior. [TST paper](https://arxiv.org/pdf/2605.06546) | [Olmicro base](https://huggingface.co/allenai/olmicro-275m-base) | [KLM-1.6-Chat](https://huggingface.co/MinimaLabs/KLM-1.6-Chat)
 
 ## References
 
