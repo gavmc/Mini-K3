@@ -64,8 +64,12 @@ class TrainConfig(BaseModel):
     val_seqs: int = 240
     data_dir: Path = Path("data/tokenized/sample-100M")
     split: dict[str, float] = {"fineweb-edu": 0.70, "cosmopedia-v2": 0.15, "stack-edu-Python": 0.15}
+    
     profile: bool = False
     log: bool = True
+
+    tst_r: float = 0.3
+    tst_s: int = 6
 
     @property
     def num_updates(self) -> int:
