@@ -60,10 +60,10 @@ def get_batch(cfg, tst, data, rows, pos):
 
             pos[name] += n
 
-    return torch.from_numpy(np.stack(out.astype(np.int64)))
+    return torch.from_numpy(np.stack(out).astype(np.int64))
 
 
-def train_update(update, model, train_cfg, tst, muon_optim, adam_optim, muon_sched, adam_sched, train_end, data, pos, rows):
+def train_update(update, model, train_cfg, tst, muon_optim, adam_optim, muon_sched, adam_sched, data, pos, rows):
     update_loss = torch.zeros((), device="cuda")
     batch = get_batch(train_cfg, tst, data, rows, pos)
 
@@ -74,7 +74,7 @@ def train_update(update, model, train_cfg, tst, muon_optim, adam_optim, muon_sch
         x = micro.pin_memory().to("cuda", non_blocking=True)
         
         with torch.autocast("cuda", dtype=torch.bfloat16):
-            loss = model(x[:, :, :-1], x[:, 1:]) * (len(micro) / train_cfg.seqs_per_update)
+            loss = model(x[:, :-1], x[:, 1:], tst=tst) * (len(micro) / train_cfg.seqs_per_update)
 
 
         loss.backward()
@@ -99,7 +99,7 @@ def train(model, train_cfg, muon_optim, adam_optim, muon_sched, adam_sched, val_
     
 
     for update in range(train_cfg.num_updates):
-        tst = update < (train_cfg.num_updates * train_cfg.tst_r)
+        tst = update < int(train_cfg.num_updates * train_cfg.tst_r)
 
         # add eval every ... (train_cfg.eval_every)
 
@@ -112,7 +112,6 @@ def train(model, train_cfg, muon_optim, adam_optim, muon_sched, adam_sched, val_
             adam_optim,
             muon_sched,
             adam_sched,
-            train_end,
             data,
             pos,
             rows,
@@ -124,7 +123,7 @@ def train(model, train_cfg, muon_optim, adam_optim, muon_sched, adam_sched, val_
                 "grad_norm": grad_norm.item(), 
                 "muon_lr": muon_sched.get_last_lr()[0], 
                 "adam_lr": adam_sched.get_last_lr()[0],
-                "tokens_seen": (update + 1) * train_cfg.seqs_per_update * train_cfg.seq_len
+                "tokens_seen": sum(pos.values())
             }, step=update)
 
 
