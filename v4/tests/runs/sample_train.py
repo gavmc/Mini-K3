@@ -7,7 +7,7 @@ import wandb
 from torch.profiler import profile, schedule, ProfilerActivity, tensorboard_trace_handler
 
 from model.model import MiniK3
-from config import ModelConfig, SchedulerConfig, TrainConfig
+from config import ModelConfig, SchedulerConfig, TrainConfig, OptimConfig
 from optimization.optim import init_optim
 from optimization.scheduler import WSDScheduler
 
@@ -144,7 +144,7 @@ if __name__ == "__main__":
     train_cfg.seqs_per_update = 40
 
     model_cfg = ModelConfig.model_validate(configs[train_cfg.model])
-    optim_cfg = train_cfg.optim
+    optim_cfg = OptimConfig()
     muon_sched_cfg = SchedulerConfig(base_lr=optim_cfg.muon_lr, warmup=train_cfg.warmup_updates, cooldown=train_cfg.cooldown_updates, total=train_cfg.num_updates)
     adam_sched_cfg = SchedulerConfig(base_lr=optim_cfg.adam_lr, warmup=train_cfg.warmup_updates, cooldown=train_cfg.cooldown_updates, total=train_cfg.num_updates)
 

@@ -49,8 +49,13 @@ class MiniK3(nn.Module):
             for ffn in block.ffns:
                 nn.init.normal_(ffn.down.weight, mean=0.0, std=residual_std)
 
-    def forward(self, input_ids, targets=None, cache=None, use_cache=False):
-        x = self.embedding(input_ids)
+    def forward(self, input_ids, targets=None, cache=None, use_cache=False, tst=False):
+
+        if tst:
+            x = self.embedding(input_ids).float().mean(axis=-2)
+        else:
+            x = self.embedding(input_ids)
+
 
         if cache is None:
             cache = [None] * len(self.blocks)
@@ -68,16 +73,32 @@ class MiniK3(nn.Module):
         x = self.final_norm(x)
 
         if targets is not None:
+            h = x.reshape(-1, x.shape[-1])
+            if not tst:
+                return fused_linear_cross_entropy_loss(
+                    x=h,
+                    target=targets.reshape(-1),
+                    weight=self.output.weight,
+                    bias=self.output.bias,
+                    ignore_index=-100,
+                    reduction="mean",
+                )
+            
+            t = targets.reshape(-1, targets.shape[-1])
             loss = fused_linear_cross_entropy_loss(
-                x=x.reshape(-1, x.shape[-1]),
-                target=targets.reshape(-1),
+                x=h,
+                target=t[:, 0],
                 weight=self.output.weight,
                 bias=self.output.bias,
                 ignore_index=-100,
                 reduction="mean",
             )
 
-            return loss
+            w_rows = self.output.weight[t]
+            z_t = torch.einsum("nd,nsd->ns", h.float(), w_rows.float())
+            correction = (z_t[:, 0] - z_t.mean(dim=-1)).mean()
+
+            return loss + correction
 
         logits = self.output(x)
 

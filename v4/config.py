@@ -2,16 +2,16 @@ from pydantic import BaseModel
 from pathlib import Path
 
 class ModelConfig(BaseModel):
-    layers: int = 24
-    d_model: int = 576
-    heads: int = 9
-    d_ffn: int = 2304
+    layers: int = 20
+    d_model: int = 640
+    heads: int = 10
+    d_ffn: int = 2560
     dv: int = 64
     dk: int = 64
 
     vocab_size: int = 32_000
     g_min: int = -5
-    dc: int = 144
+    dc: int = 160
     d_head: int = d_model // heads
 
 
@@ -64,7 +64,6 @@ class TrainConfig(BaseModel):
     val_seqs: int = 240
     data_dir: Path = Path("data/tokenized/sample-100M")
     split: dict[str, float] = {"fineweb-edu": 0.70, "cosmopedia-v2": 0.15, "stack-edu-Python": 0.15}
-    optim: OptimConfig = OptimConfig()
     profile: bool = False
     log: bool = True
 
