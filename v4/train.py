@@ -25,33 +25,57 @@ def split_data(arr, val_seqs, seq_len):
     return cut, val
 
 
-def get_batch(step, pos, train_cfg, data, train_end):
-    seq_len = train_cfg.seq_len
-    split = train_cfg.split
-
-    rng = np.random.default_rng([train_cfg.seed, step])
-    names = rng.choice(list(split), size=train_cfg.seqs_per_update, p=list(split.values()))
-    rows = []
-
-    for name in names:
-        rows.append(torch.from_numpy(data[name][pos[name]:pos[name] + seq_len + 1]))
-        pos[name] += seq_len + 1
-
-    return torch.stack(rows)
+def rows_per_source(cfg):
+    rows = {name: cfg.seqs_per_update * share for name, share in cfg.split.items()}
+    assert all(r.is_integer() for r in rows.values()), "split * seqs_per_update must be whole rows"
+    return {name: int(r) for name, r in rows.items()}
 
 
-def train_update(update, model, train_cfg, tst, muon_optim, adam_optim, muon_sched, adam_sched, val_sets, train_end, pos):
+def window_len(cfg, tst):
+    return (cfg.seq_len + 1) * (cfg.tst_s if tst else 1)
+
+
+def check_data(cfg, rows, train_end):
+    tst_updates = int(cfg.tst_r * cfg.num_updates)
+    per_row = tst_updates * window_len(cfg, True) + (cfg.num_updates - tst_updates) * window_len(cfg, False)
+
+    for name, k in rows.items():
+        need = k * per_row
+
+        print(f"{name}: needs {need / 1e9:.2f}B of {train_end[name] / 1e9:.2f}B available")
+
+        if need > train_end[name]:
+            raise RuntimeError(f"{name}: run needs {need:,} tokens, only {train_end[name]:,} before the validation cut")
+
+
+def get_batch(cfg, tst, data, rows, pos):
+    n = window_len(cfg, tst)
+    out = []
+
+    for name, k in rows.items():
+        for _ in range(k):
+
+            x = data[name][pos[name]:pos[name] + n]
+            out.append(x.reshape(cfg.seq_len + 1, cfg.tst_s) if tst else x)
+
+            pos[name] += n
+
+    return torch.from_numpy(np.stack(out.astype(np.int64)))
+
+
+def train_update(update, model, train_cfg, tst, muon_optim, adam_optim, muon_sched, adam_sched, train_end, data, pos, rows):
     update_loss = torch.zeros((), device="cuda")
-    batch = get_batch(update, pos, train_cfg, data, train_end)
+    batch = get_batch(train_cfg, tst, data, rows, pos)
 
     muon_optim.zero_grad(set_to_none=True)
     adam_optim.zero_grad(set_to_none=True)
 
     for micro in batch.split(train_cfg.micro_batch):
         x = micro.pin_memory().to("cuda", non_blocking=True)
-
+        
         with torch.autocast("cuda", dtype=torch.bfloat16):
-            loss = model(x[:, :-1], x[:, 1:]) * (len(micro) / train_cfg.seqs_per_update)
+            loss = model(x[:, :, :-1], x[:, 1:]) * (len(micro) / train_cfg.seqs_per_update)
+
 
         loss.backward()
         update_loss += loss.detach()
@@ -68,14 +92,14 @@ def train_update(update, model, train_cfg, tst, muon_optim, adam_optim, muon_sch
 
 def train(model, train_cfg, muon_optim, adam_optim, muon_sched, adam_sched, val_sets, data, train_end):
     model.train()
-    pos = {
-        name: 0
-        for name in train_cfg.split
-    }
+
+    pos = {name: 0 for name in train_cfg.split}
+    rows = rows_per_source(train_cfg)
+    check_data(train_cfg, rows, train_end)
     
 
     for update in range(train_cfg.num_updates):
-        tst = update < (train_cfg.num_updates // train_cfg.tst_r)
+        tst = update < (train_cfg.num_updates * train_cfg.tst_r)
 
         # add eval every ... (train_cfg.eval_every)
 
@@ -88,10 +112,10 @@ def train(model, train_cfg, muon_optim, adam_optim, muon_sched, adam_sched, val_
             adam_optim,
             muon_sched,
             adam_sched,
-            val_sets,
             train_end,
             data,
             pos,
+            rows,
         )
 
         if train_cfg.log:
@@ -109,6 +133,7 @@ if __name__ == "__main__":
 
     model_cfg = ModelConfig()
     train_cfg = TrainConfig()
+    train_cfg.log = False
 
     optim_cfg = OptimConfig()
     muon_sched_cfg = SchedulerConfig(
@@ -123,12 +148,15 @@ if __name__ == "__main__":
         cooldown=train_cfg.cooldown_updates,
         total=train_cfg.num_updates
     )
+    train_cfg.optim = optim_cfg
 
     torch.manual_seed(train_cfg.seed)
     torch.set_float32_matmul_precision("high")
 
-    model = MiniK3(model_cfg)
+    print("-")
+    model = MiniK3(model_cfg).to("cuda")
     model.compile(mode="max-autotune")
+    print("-")
 
     muon_optim, adam_optim = init_optim(model, optim_cfg)
 
