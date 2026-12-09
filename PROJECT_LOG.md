@@ -419,3 +419,22 @@ Repository state on 2026-11-22: `.gitignore` now ignores `data/` (which covers `
 ## 2026-12-08: TST gradient accumulation with max-autotune
 
 Gavin's 100M raw-token run failed in backward when CUDA Graph replay overwrote gradient storage. Switched v4/train.py to max-autotune-no-cudagraphs. Codex verified two consecutive D150_C TST updates on the RTX 3090 with four micro-batches of ten per update. Losses were 10.48895 and 10.48511, and pre-clip gradient norms were 3.30004 and 3.26541. The check used the training update directly with logging disabled.
+
+## 2026-12-08: D150_C TST optimizer and bag-size pilots
+
+Measured on Gavin's 3090 using the v4 trainer, seed 0, a 100M raw-token budget (99,827,280 actually read per run), 30% TST updates, 100 warmup updates, and 20% cooldown. AdamW decay was zero. Each run evaluated ordinary next-token loss on the same validation windows. Times are W&B elapsed.
+
+| Run ID | Bag size | Muon LR / WD | AdamW LR | Updates | Mix at 400 | Final mix | Time |
+| --- | ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| ildj4ft9 (Gavin's reference) | 6 | 0.01 / 0.1 | 0.001 | 488 | 4.4612 | 4.2603 | 21m 19s |
+| 267zc58f | 6 | 0.004 / 0.02 | 0.0004 | 488 | 4.7708 | 4.6316 | 21m 37s |
+| 4qrqlthy | 6 | 0.008 / 0.01 | 0.0004 | 488 | 4.7093 | 4.5598 | 21m 14s |
+| dtl6s0dg | 4 | 0.01 / 0.1 | 0.001 | 642 | 4.4799 | 3.9704 | 27m 36s |
+
+The two new bag-size-six runs shared peak Muon LR × WD and AdamW settings. The original recipe had both a different product and a higher AdamW LR. The bag-size-four run had 154 additional updates at equal raw tokens. At update 400 the bag-size-six reference was already ten updates into cooldown and bag size four was still at peak LR. The three new runs have separate TST-transition, stable-phase, and final checkpoints under v4/tests/models/lr_sweep.
+
+## 2026-12-08: data prepared for a 1B raw-token pilot
+
+Reused the first 647,680 documents of the local FineWeb-Edu 10BT shard 000_00000.parquet. Downloaded Cosmopedia and Stack-Edu Python using prep.download with 168M proxy tokens per source. Encoded complete documents with the v4 32K tokenizer and appended EOT ID 3. The three streams contain 702,002,650, 154,731,063 and 162,672,837 tokens respectively. The source paths and counts are in v4/data/tokenized/sample-1B/metadata.json.
+
+Verified the first and last encoded document in each stream against its source text, checked token ranges, constructed the trainer's validation windows and passed check_data for 4,880 updates with a 1B budget at s=6, r=0.3. Preparation took approximately 18 minutes elapsed with FineWeb encoding overlapping the downloads. This check did not test cross-sample overlap with prior pilots.
