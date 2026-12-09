@@ -75,7 +75,10 @@ class TrainConfig(BaseModel):
 
     @property
     def num_updates(self) -> int:
-        return self.tokens // (self.seqs_per_update * self.seq_len)
+        raw_tokens_per_row = self.seq_len + 1
+        avg_bag_size = 1 + self.tst_r * (self.tst_s - 1)
+        avg_tokens_per_update = self.seqs_per_update * raw_tokens_per_row * avg_bag_size
+        return int(self.tokens / avg_tokens_per_update)
 
     @property
     def num_micro(self) -> int:

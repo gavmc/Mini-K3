@@ -63,6 +63,28 @@ def get_batch(cfg, tst, data, rows, pos):
     return torch.from_numpy(np.stack(out).astype(np.int64))
 
 
+@torch.no_grad()
+def evaluate(model, val_sets, micro_batch, split):
+    model.eval()
+    losses = {}
+
+    for name, seqs in val_sets.items():
+        total = 0.0
+
+        for micro in seqs.split(micro_batch):
+            x = micro.pin_memory().to("cuda", non_blocking=True)
+
+            with torch.autocast("cuda", dtype=torch.bfloat16):
+                total += model(x[:, :-1], x[:, 1:]).item() * len(micro)
+
+        losses[f"val_loss/{name}"] = total / len(seqs)
+
+    losses["val_loss/mix"] = sum(split[n] * losses[f"val_loss/{n}"] for n in split)
+
+    model.train()
+    return losses
+
+
 def train_update(update, model, train_cfg, tst, muon_optim, adam_optim, muon_sched, adam_sched, data, pos, rows):
     update_loss = torch.zeros((), device="cuda")
     batch = get_batch(train_cfg, tst, data, rows, pos)
@@ -101,7 +123,8 @@ def train(model, train_cfg, muon_optim, adam_optim, muon_sched, adam_sched, val_
     for update in range(train_cfg.num_updates):
         tst = update < int(train_cfg.num_updates * train_cfg.tst_r)
 
-        # add eval every ... (train_cfg.eval_every)
+        if train_cfg.log and update % train_cfg.eval_every == 0:
+            wandb.log(evaluate(model, val_sets, train_cfg.micro_batch, train_cfg.split), step=update)
 
         update_loss, grad_norm = train_update(
             update,
@@ -126,13 +149,17 @@ def train(model, train_cfg, muon_optim, adam_optim, muon_sched, adam_sched, val_
                 "tokens_seen": sum(pos.values())
             }, step=update)
 
+    if train_cfg.log: wandb.log(evaluate(model, val_sets, train_cfg.micro_batch, train_cfg.split), step=train_cfg.num_updates)
+
 
 
 if __name__ == "__main__":
 
     model_cfg = ModelConfig()
     train_cfg = TrainConfig()
-    train_cfg.log = False
+    #train_cfg.log = False
+
+    print(train_cfg.num_updates)
 
     optim_cfg = OptimConfig()
     muon_sched_cfg = SchedulerConfig(
@@ -154,7 +181,7 @@ if __name__ == "__main__":
 
     print("-")
     model = MiniK3(model_cfg).to("cuda")
-    model.compile(mode="max-autotune")
+    model.compile(mode="max-autotune-no-cudagraphs")
     print("-")
 
     muon_optim, adam_optim = init_optim(model, optim_cfg)
@@ -211,4 +238,8 @@ if __name__ == "__main__":
         data,
         train_end,
     )
+
+    budget = f"{train_cfg.tokens // 1_000_000}M" if train_cfg.tokens % 1_000_000 == 0 else str(train_cfg.tokens)
+    if not train_cfg.profile: torch.save(model.state_dict(), Path("tests/models") / f"{train_cfg.model}_{budget}_TST.pt")
+    if train_cfg.log: wandb.finish()
     
