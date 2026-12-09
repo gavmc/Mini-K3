@@ -53,6 +53,7 @@ class DataConfig(BaseModel):
 
 class TrainConfig(BaseModel):
     model: str = "D150_C"
+    model_name: str = "D150_C_100M"
     seed: int = 0
     tokens: int = 100_000_000
     seq_len: int = 2048

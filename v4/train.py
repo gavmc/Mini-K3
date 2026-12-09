@@ -8,6 +8,16 @@ from optimization.scheduler import WSDScheduler
 from model.model import MiniK3
 
 
+def save_checkpoint(path, update, model, muon, adam, muon_sched, adam_sched, pos):
+    torch.save({
+        "update": update,
+        "model": model.state_dict(),
+        "muon": muon.state_dict(),
+        "adam": adam.state_dict(),
+        "muon_sched": muon_sched.state_dict(),
+        "adam_sched": adam_sched.state_dict(),
+        "pos": dict(pos),
+    }, path)
 
 def split_data(arr, val_seqs, seq_len):
     need = val_seqs * (seq_len + 1)
@@ -118,10 +128,40 @@ def train(model, train_cfg, muon_optim, adam_optim, muon_sched, adam_sched, val_
     pos = {name: 0 for name in train_cfg.split}
     rows = rows_per_source(train_cfg)
     check_data(train_cfg, rows, train_end)
+
+    saved_pre_cooldown = False
+    saved_pre_tst = False
     
 
     for update in range(train_cfg.num_updates):
         tst = update < int(train_cfg.num_updates * train_cfg.tst_r)
+
+        if not saved_pre_cooldown and update > (train_cfg.num_updates - train_cfg.cooldown_updates):
+            save_checkpoint(
+                Path("tests/models") / f"{train_cfg.model_name}_stable.pt", 
+                update, 
+                model,
+                muon_optim,
+                adam_optim,
+                muon_sched,
+                adam_sched,
+                pos, 
+            )
+            saved_pre_cooldown = True
+
+        if not saved_pre_tst and not tst and train_cfg.tst_r != 0:
+            save_checkpoint(
+                Path("tests/models") / f"{train_cfg.model_name}_tst.pt", 
+                update, 
+                model,
+                muon_optim,
+                adam_optim,
+                muon_sched,
+                adam_sched,
+                pos, 
+            )
+            saved_pre_tst = True
+
 
         if train_cfg.log and update % train_cfg.eval_every == 0:
             wandb.log(evaluate(model, val_sets, train_cfg.micro_batch, train_cfg.split), step=update)
@@ -239,7 +279,6 @@ if __name__ == "__main__":
         train_end,
     )
 
-    budget = f"{train_cfg.tokens // 1_000_000}M" if train_cfg.tokens % 1_000_000 == 0 else str(train_cfg.tokens)
-    if not train_cfg.profile: torch.save(model.state_dict(), Path("tests/models") / f"{train_cfg.model}_{budget}_TST.pt")
+    if not train_cfg.profile: torch.save(model.state_dict(), Path("tests/models") / f"{train_cfg.model_name}_final.pt")
     if train_cfg.log: wandb.finish()
     
