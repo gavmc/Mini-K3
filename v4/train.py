@@ -279,6 +279,6 @@ if __name__ == "__main__":
         train_end,
     )
 
-    if not train_cfg.profile: torch.save(model.state_dict(), Path("tests/models") / f"{train_cfg.model_name}_final.pt")
+    if not train_cfg.profile: torch.save(model.state_dict(), Path("tests/models/1B_test") / f"{train_cfg.model_name}_final.pt")
     if train_cfg.log: wandb.finish()
     

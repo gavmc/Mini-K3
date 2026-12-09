@@ -53,9 +53,9 @@ class DataConfig(BaseModel):
 
 class TrainConfig(BaseModel):
     model: str = "D150_C"
-    model_name: str = "D150_C_100M"
+    model_name: str = "D150_C_1B_s6_r030_mu010_wd010"
     seed: int = 0
-    tokens: int = 100_000_000
+    tokens: int = 1_000_000_000
     seq_len: int = 2048
     seqs_per_update: int = 40
     micro_batch: int = 10
@@ -63,7 +63,7 @@ class TrainConfig(BaseModel):
     cooldown_frac: float = 0.2
     eval_every: int = 100
     val_seqs: int = 240
-    data_dir: Path = Path("data/tokenized/sample-100M")
+    data_dir: Path = Path("data/tokenized/sample-1B")
     split: dict[str, float] = {"fineweb-edu": 0.70, "cosmopedia-v2": 0.15, "stack-edu-Python": 0.15}
 
     optim: OptimConfig = OptimConfig()
