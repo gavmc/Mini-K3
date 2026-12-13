@@ -18,7 +18,7 @@ class ModelConfig(BaseModel):
 class OptimConfig(BaseModel):
     muon_lr: float = 0.01
     muon_momentum: float = 0.95
-    muon_weight_decay: float = 0.1
+    muon_weight_decay: float = 0.3
 
     adam_lr: float = 0.001
     adam_betas: tuple = (0.9, 0.95)
@@ -53,9 +53,9 @@ class DataConfig(BaseModel):
 
 class TrainConfig(BaseModel):
     model: str = "D150_C"
-    model_name: str = "D150_C_1B_s6_r030_mu010_wd010"
+    model_name: str = "D150_C_400M_mu010_wd030"
     seed: int = 0
-    tokens: int = 1_000_000_000
+    tokens: int = 400_000_000
     seq_len: int = 2048
     seqs_per_update: int = 40
     micro_batch: int = 10
@@ -71,7 +71,7 @@ class TrainConfig(BaseModel):
     profile: bool = False
     log: bool = True
 
-    tst_r: float = 0.3
+    tst_r: float = 0.0
     tst_s: int = 6
 
     @property

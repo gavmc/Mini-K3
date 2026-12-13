@@ -138,7 +138,7 @@ def train(model, train_cfg, muon_optim, adam_optim, muon_sched, adam_sched, val_
 
         if not saved_pre_cooldown and update > (train_cfg.num_updates - train_cfg.cooldown_updates):
             save_checkpoint(
-                Path("tests/models") / f"{train_cfg.model_name}_stable.pt", 
+                Path("tests/models/lr_sweep") / f"{train_cfg.model_name}_stable.pt", 
                 update, 
                 model,
                 muon_optim,
@@ -151,7 +151,7 @@ def train(model, train_cfg, muon_optim, adam_optim, muon_sched, adam_sched, val_
 
         if not saved_pre_tst and not tst and train_cfg.tst_r != 0:
             save_checkpoint(
-                Path("tests/models") / f"{train_cfg.model_name}_tst.pt", 
+                Path("tests/models/lr_sweep") / f"{train_cfg.model_name}_tst.pt", 
                 update, 
                 model,
                 muon_optim,
@@ -244,6 +244,7 @@ if __name__ == "__main__":
     if train_cfg.log:
         wandb.init(
             project="Mini-k3",
+            name=train_cfg.model_name,
             config={
                 "model": train_cfg.model,
                 "num_params": sum(p.numel() for p in model.parameters()),
@@ -279,6 +280,6 @@ if __name__ == "__main__":
         train_end,
     )
 
-    if not train_cfg.profile: torch.save(model.state_dict(), Path("tests/models/1B_test") / f"{train_cfg.model_name}_final.pt")
+    if not train_cfg.profile: torch.save(model.state_dict(), Path("tests/models/lr_sweep") / f"{train_cfg.model_name}_final.pt")
     if train_cfg.log: wandb.finish()
     

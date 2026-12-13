@@ -438,3 +438,19 @@ The two new bag-size-six runs shared peak Muon LR × WD and AdamW settings. The 
 Reused the first 647,680 documents of the local FineWeb-Edu 10BT shard 000_00000.parquet. Downloaded Cosmopedia and Stack-Edu Python using prep.download with 168M proxy tokens per source. Encoded complete documents with the v4 32K tokenizer and appended EOT ID 3. The three streams contain 702,002,650, 154,731,063 and 162,672,837 tokens respectively. The source paths and counts are in v4/data/tokenized/sample-1B/metadata.json.
 
 Verified the first and last encoded document in each stream against its source text, checked token ranges, constructed the trainer's validation windows and passed check_data for 4,880 updates with a 1B budget at s=6, r=0.3. Preparation took approximately 18 minutes elapsed with FineWeb encoding overlapping the downloads. This check did not test cross-sample overlap with prior pilots.
+
+## 2026-12-10: Muon weight-decay sweep at 400M tokens (D150_C, no TST)
+
+**Measured.** Ran the mid arm on 2026-12-09; Ran the low and high arms on 2026-12-10 with `v4/.venv` (torch 2.13.0, FLA 0.5.2) and read all three from W&B. Settings identical except Muon weight decay: `v4/train.py`, `data/tokenized/sample-1B`, seed 0, `tst_r = 0`, 400M tokens = 4,880 updates of 40 × 2,048, Muon LR 0.01, AdamW LR 0.001 (decay 0), warmup 100, cooldown 976. Data is read sequentially, so no window repeats.
+
+| Muon WD | η·λ·T | W&B run | Val mix @3900 (pre-cooldown) | Final val mix | FineWeb-Edu | Cosmopedia | Stack-Edu | Mean grad norm, last 50 updates | Runtime |
+| ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0.025 | 1.2 | `ylabafg8` | 3.1435 | 2.9248 | 3.3001 | 2.3957 | 1.7022 | 0.19 | 3.39 h |
+| 0.1 | 4.9 | `zbe6q4s5` | 3.2463 | 2.9415 | 3.3147 | 2.4244 | 1.7167 | 0.26 | 3.38 h |
+| 0.3 | 14.6 | `ido7zyup` | 3.4574 | 3.0575 | 3.4232 | 2.5504 | 1.8578 | 0.47 | 3.36 h |
+
+- Lower decay was better at every evaluation from update 500 on. The low arm's lead over mid shrank from 0.103 before cooldown to 0.017 at the end; run-to-run noise is still unmeasured (guessed about 0.01). High decay finished 0.13 worse.
+- The best value is at the low edge of the grid, so the optimum may be lower still, including zero.
+- No non-finite losses. All runs saved `_stable.pt` and `_final.pt`; low and high are in `v4/tests/models/lr_sweep/`, mid in `v4/tests/models/1B_test/`.
+- Caveat: at 400M tokens, training reads only the first ~40% of each source file, while validation windows come from the end. In FineWeb-Edu those are different Common Crawl dumps (see the 2026-12-08 data entry). This affects all arms equally.
+- Environment note: in Git Bash, plain `python` is the system Python 3.14 with torch 2.10 and no wandb; `import wandb` then resolves to the local `v4/wandb/` run folder and fails. Use `v4/.venv/Scripts/python.exe`.
