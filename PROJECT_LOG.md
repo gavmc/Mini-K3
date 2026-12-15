@@ -454,3 +454,83 @@ Verified the first and last encoded document in each stream against its source t
 - No non-finite losses. All runs saved `_stable.pt` and `_final.pt`; low and high are in `v4/tests/models/lr_sweep/`, mid in `v4/tests/models/1B_test/`.
 - Caveat: at 400M tokens, training reads only the first ~40% of each source file, while validation windows come from the end. In FineWeb-Edu those are different Common Crawl dumps (see the 2026-12-08 data entry). This affects all arms equally.
 - Environment note: in Git Bash, plain `python` is the system Python 3.14 with torch 2.10 and no wandb; `import wandb` then resolves to the local `v4/wandb/` run folder and fails. Use `v4/.venv/Scripts/python.exe`.
+
+## 2026-12-14: TST recovery review and 25B run planning
+
+**Gavin's preference.** Go directly to a 25B raw-token TST run on D150_C, then run a 20B ordinary baseline when time permits. Skip the proposed intermediate comparison. Both long runs are pending.
+
+### December 9 comparison
+
+**Measured by Gavin, read by Codex from local W&B histories.** Both runs used sample-1B validation windows, seed 0, 4,880 updates of 40 × 2,048 positions, micro-batch 10, Muon LR 0.01 and decay 0.1, AdamW LR 0.001 and decay zero, 100 warmup and 976 cooldown updates. TST read 999,912,000 raw IDs in about 3.39 h. Ordinary training took about 3.38 h. The 2.9248 ordinary result used a different Muon decay of 0.025.
+
+| Update | Ordinary 400M (`zbe6q4s5`) | TST 1B (`ftjn0na9`) | TST minus ordinary |
+| ---: | ---: | ---: | ---: |
+| 1,400 | 3.5131 | 5.7274 | +2.2143 |
+| 1,500 | 3.4834 | 4.0344 | +0.5510 |
+| 2,000 | 3.3956 | 3.5205 | +0.1249 |
+| 3,000 | 3.3051 | 3.3480 | +0.0429 |
+| 3,900 | 3.2463 | 3.2988 | +0.0525 |
+| 4,880 | 2.9415 | 2.9697 | +0.0282 |
+
+TST used bags of six for 1,464 updates, then ordinary training for 3,416. All evaluations used next-token loss. Final TST versus ordinary losses were 3.3387 vs 3.3147 on FineWeb-Edu, 2.4289 vs 2.4244 on Cosmopedia and 1.7886 vs 1.7167 on Stack-Edu Python. The gap widened between 3,000 and 3,900 before narrowing during cooldown. One seed cannot establish a crossover or explain the larger Python gap.
+
+### Reference and transition checks
+
+- **Reported by Théo Gigant in the [exchange Gavin shared](https://x.com/gigant_theo/status/2132400393682395578).** A 112M model benefited at 1.3B tokens. The budget convention and recipe remain unclear. He suggested short runs may lack recovery time and warned about resetting optimizer state, LR or embeddings.
+- **Inspected.** Compared the [porting guide](https://github.com/bloc97/superposition/blob/main/AGENTS.md), [reference functions](https://github.com/bloc97/superposition/blob/main/snippets.py) and [270M recipe](https://github.com/bloc97/superposition/blob/main/configs/270m-20k.toml) with the v4 trainer. Both implementations average contiguous embeddings and predict the next bag. Mini-K3 reads five additional IDs per row to complete the last target bag at size six. The reference masks those targets. The published 270M recipe uses untied weights, RoPE, AdamW and 20,000 updates. Effects of Mini-K3's tied weights, KDA/MLA and Muon remain hypotheses.
+- **Verified.** The loop carries the same model, optimizers, schedulers and source offsets through the switch. TST checkpoints in `v4/tests/models/1B_test/` had 210 Muon states, tied embedding/output storage and AdamW and scheduler counts of 1,464 and 3,905 respectively. Logged LRs stayed at 0.01 and 0.001 across the switch. The ordinary 0.1 decay checkpoints are in `v4/tests/models/lr_sweep/`.
+- **Isolated CUDA check by Codex.** Used transition weights, bypassed the blocks and tested complete synthetic bags including a repeated ID. Fused CE plus the target-logit correction versus six averaged CEs gave 27.126331 vs 27.126331 in FP32 and 27.126822 vs 27.127277 under BF16 autocast with TF32. Relative tied-weight gradient errors were 0.000147% and 0.294%. Full-model gradient agreement and ignore masks remain untested.
+
+### Working configuration and remaining work
+
+- **Read from the working copy of `v4/config.py`.** `Mini-K3_25B_s6_r030`, seed 0, 120 sequences per update (previously 40), micro-batch 10, 245,760 positions per update. Muon LR 0.01 and decay 0.005, AdamW LR 0.001 and decay zero. WSD warmup 1,000, cooldown 20%, evaluation every 500 updates. The larger batch and lower decay have yet to be tested together.
+- **Calculated from TrainConfig.** 40,670 updates, including 12,201 TST and 28,469 ordinary, with the last 8,134 in cooldown. This gives 9,995,059,200 model positions and 24,999,849,000 raw IDs read (about 18B then 7B). The 3.5-day TST and 7-day ordinary estimates extrapolate pilot throughput on the 3090.
+- **Pending.** The configured sample-1B directory is too small. Both runs need sufficient training data and comparable validation windows. The trainer saves transition and near-cooldown state but lacks RNG capture and resume.
+- **Codex proposal.** A 20B ordinary baseline processes roughly twice as many positions as the 25B TST run. For a closer compute comparison, save an additional ordinary checkpoint around 8B and branch a 2B cooldown to finish at 10B while retaining the original 20B schedule. Compare actual elapsed times as well. Gavin has not adopted this branch.
+
+## 2026-12-14: automatic checkpoint resume
+
+- **Gavin requested** numbered checkpoints every 5,000 updates. Rolling saves retain the configured 500-update interval. The trainer also refreshes `_latest.pt` at the TST switch, cooldown boundary and final update. For the 25B config these occur after 12,201, 32,536 and 40,670 updates. The final weights export remains separate.
+- **Implemented** in `v4/train.py`. Save after the optimizer and scheduler steps. The stored update is the next one to execute. Write to a temporary file and replace the destination. Automatic resume restores model, both optimizers and schedulers, per-source offsets, Torch CPU and CUDA RNG and the W&B ID. Check configs, validation cuts, offsets and scheduler steps before resuming. Older checkpoints lack the required metadata. Use a new model name or save directory for a fresh run.
+- **Verified by Codex** with `python -m tests.checkpoint_test` on the 3090. Eight eager updates of a four-layer width-128 MiniK3 with FLA, synthetic data and two micro-batches per update. Resumes from the TST milestone (2), rolling save (3), numbered checkpoint (5) and cooldown boundary (6) all read the expected next batch and matched uninterrupted final weights, optimizer and scheduler states, Torch RNG and data positions exactly. A simulated save failure left the previous rolling checkpoint readable. No online W&B run or compiled D150_C resume was tested.
+
+## 2026-12-14: 25B training data prepared and verified
+
+**Completed at 23:00 Eastern.** The local preparation jobs wrote Parquet files under `v4/data/sample-25B/` and headerless little-endian uint16 streams under `v4/data/tokenized/sample-25B/`. The working `TrainConfig.data_dir` points to this dataset. The 25B TST run has not started.
+
+| Source | Encoded documents | Stored IDs including EOT | IDs before validation cut | IDs required | Spare training IDs |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| FineWeb-Edu | 16,239,104 | 17,502,881,647 | 17,502,389,844 | 17,499,894,300 | 2,495,544 |
+| Cosmopedia-v2 | 5,069,312 | 3,752,774,164 | 3,752,281,793 | 3,749,977,350 | 2,304,443 |
+| Stack-Edu Python | 4,399,616 | 3,752,586,041 | 3,752,093,131 | 3,749,977,350 | 2,115,781 |
+| Total | 25,708,032 | 25,008,241,852 | 25,006,764,768 | 24,999,849,000 | 6,915,768 |
+
+- **Preparation.** The local `job.py` called `prep.download` with seed 0 and FineWeb-Edu `sample-100BT` in place of the smaller default. Source proxy budgets were 17.85B, 4.2B and 4.05B respectively. The 32K tokenizer encoded complete documents in batches of 512 with one EOT (ID 3) each. Encoding stopped once each source covered training, validation and at least 2M additional IDs. The table counts only encoded documents.
+- **Recovery.** A progress check held an Arrow file open during Cosmopedia export on Windows. Recovered all 5,225,513 downloaded documents from 40 numbered shards and verified the row count before tokenization. Use logs for progress while the downloader is writing cache files.
+- **Verified by Codex.** Checked all three binary lengths against metadata, EOT boundaries, validation ID ranges and capacity for 40,670 updates at 120 sequences per update with six-token bags for the first 12,201 updates. Each source reserves 240 windows of 2,049 IDs. This check did not re-tokenize the full corpus or assess document overlap.
+
+## 2026-12-14: compiled D150_C preflight and checkpoint messages
+
+- Each successful rolling checkpoint now prints the local timestamp, completed and total updates, save duration and path after atomic replacement. Validation searches backward in chunks of one million IDs to avoid a roughly 17.5 GB boolean array on FineWeb-Edu. All three cuts matched metadata. Checked the first and last batches, both sides of the TST transition and cooldown start against source limits.
+- **Measured by Codex on the RTX 3090.** Used the real 25B streams, compiled D150_C, 120 sequences per update, micro-batch 10, W&B disabled and temporary checkpoints. Evaluated ten validation sequences per source. Peak allocation was 20.39 GiB. The 1,352,162,059-byte rolling checkpoint took 2.43 s and 2.05 s in two trials.
+- **Resume check.** Rebuilt the model in the same process after one TST update. Restored weights matched the in-memory snapshot exactly. Optimizer tensors and groups, scheduler states and Torch RNGs matched the saved state. The uninterrupted and resumed second updates matched in loss, LRs and source offsets. A strict equality test on the gradient norm failed. Repeated replays from identical state also differed slightly, with maximum absolute embedding differences up to 0.00000341. The kernel responsible was not isolated. Fresh-process and online W&B resume remain untested. The long run was not started.
+
+## 2026-12-14: pre-launch review of the 25B run (with Claude)
+
+Claude read `train.py`, `config.py`, the model, the optimizers and the scheduler, and found no bug that blocks the run. The long run had not been started at the time of this entry.
+
+- **Added by Gavin:** `train()` raises `RuntimeError` when the gradient norm is non-finite, before logging or saving. Previously a NaN update could have overwritten `_latest.pt` within 500 updates. Claude read the change and confirmed the file compiles. The error path has not been triggered in a test.
+- **Measured by Claude, fresh-process resume.** Ran the `train.py` entry point on the 25B streams with W&B off, a scratch save directory and a rolling save every update. One process completed update 1 and exited. A second process loaded that checkpoint, continued at the next warmup LR (Muon 1e-5, then 2e-5) and saved update 2. Peak allocation was 20.38 GiB. This ran before the non-finite check was added, and the result was not compared with an uninterrupted run. Reconnecting to a live W&B run remains untested.
+- **Measured by Claude, full scan of the three streams:**
+
+| Source | Maximum ID | EOT IDs | Documents | Longest run of one ID | Mean tokens per EOT, by tenth of file |
+| --- | ---: | ---: | ---: | ---: | --- |
+| FineWeb-Edu | 31,999 | 16,239,110 | 16,239,104 | 960 | 1,067 to 1,094 |
+| Cosmopedia-v2 | 31,999 | 5,069,312 | 5,069,312 | 5,952 | 739 to 741 |
+| Stack-Edu Python | 31,999 | 4,399,751 | 4,399,616 | 784 | 849 to 857 |
+
+- File lengths match the metadata and no zero-filled blocks were found. Token frequencies barely change across each file (KL of each tenth against the whole file at most 0.0005), so the TST and ordinary phases should see similar data. The 6 and 135 extra EOT IDs probably come from literal `<|endoftext|>` text in the sources. That was inferred, not traced to documents. The scan did not re-tokenize text or look for duplicate documents.
+- **Calculated:** Muon LR × decay × updates is about 2.0 for this run, against 1.2, 4.9 and 14.6 for the 0.025, 0.1 and 0.3 arms of the 400M sweep. This ignores warmup and cooldown. Decay of 0.005 with 120 sequences per update is still untested.
+- **Measured by Claude:** on this machine, replacing a file that another program has open fails with `PermissionError`. Opening `_latest.pt` during a save would therefore stop the run. Use numbered checkpoints for mid-run inspection.
+- **Expected, not measured:** about 3.5 days in total, with roughly the first 25 hours in TST. Ordinary validation loss should look poor until the switch at update 12,201. It was 5.73 shortly before the switch in the 1B run.
+- `tests/checkpoint_test.py`, cited in the automatic checkpoint resume entry, is not in the working tree.

@@ -1,3 +1,6 @@
+from datetime import datetime
+from time import perf_counter
+
 import torch
 import numpy as np
 import wandb
@@ -8,8 +11,15 @@ from optimization.scheduler import WSDScheduler
 from model.model import MiniK3
 
 
-def save_checkpoint(path, update, model, muon, adam, muon_sched, adam_sched, pos):
-    torch.save({
+def atomic_save(state, path):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    torch.save(state, tmp)
+    tmp.replace(path)
+
+
+def save_checkpoint(path, update, model, muon, adam, muon_sched, adam_sched, pos, train_cfg, model_cfg, train_end, run_id):
+    atomic_save({
         "update": update,
         "model": model.state_dict(),
         "muon": muon.state_dict(),
@@ -17,13 +27,71 @@ def save_checkpoint(path, update, model, muon, adam, muon_sched, adam_sched, pos
         "muon_sched": muon_sched.state_dict(),
         "adam_sched": adam_sched.state_dict(),
         "pos": dict(pos),
+        "train_cfg": train_cfg.model_dump(mode="json"),
+        "model_cfg": model_cfg.model_dump(mode="json"),
+        "train_end": train_end,
+        "cpu_rng": torch.get_rng_state(),
+        "cuda_rng": torch.cuda.get_rng_state(),
+        "wandb_id": run_id,
     }, path)
+
+
+def load_checkpoint(path, model, muon, adam, muon_sched, adam_sched, train_cfg, model_cfg, train_end):
+    checkpoint = torch.load(path, map_location="cpu", weights_only=True)
+
+    if "train_cfg" not in checkpoint:
+        raise ValueError(f"{path} lacks resume metadata. Use a new run name or a full checkpoint.")
+
+    saved = checkpoint["train_cfg"]
+    current = train_cfg.model_dump(mode="json")
+    allowed = {"checkpoint_every", "latest_every", "save_path", "log", "eval_every"}
+    changed = [k for k in current if k not in allowed and current[k] != saved.get(k)]
+
+    if changed or list(saved["split"]) != list(train_cfg.split):
+        raise ValueError(f"Training settings changed since {path}: {changed or ['split order']}")
+
+    if checkpoint["model_cfg"] != model_cfg.model_dump(mode="json") or checkpoint["train_end"] != train_end:
+        raise ValueError(f"Model configuration or data split differs from {path}")
+
+    update = checkpoint["update"]
+    pos = checkpoint["pos"]
+
+    if not 0 <= update <= train_cfg.num_updates:
+        raise ValueError(f"Invalid update in {path}")
+
+    tst_updates = min(update, int(train_cfg.num_updates * train_cfg.tst_r))
+    consumed = tst_updates * window_len(train_cfg, True) + (update - tst_updates) * window_len(train_cfg, False)
+
+    if pos != {name: rows * consumed for name, rows in rows_per_source(train_cfg).items()}:
+        raise ValueError(f"Data offsets disagree with update {update} in {path}")
+
+    if any(checkpoint[key]["last_epoch"] != update for key in ("muon_sched", "adam_sched")):
+        raise ValueError(f"Scheduler step disagrees with update {update} in {path}")
+
+    model.load_state_dict(checkpoint["model"])
+    muon.load_state_dict(checkpoint["muon"])
+    adam.load_state_dict(checkpoint["adam"])
+    muon_sched.load_state_dict(checkpoint["muon_sched"])
+    adam_sched.load_state_dict(checkpoint["adam_sched"])
+    torch.set_rng_state(checkpoint["cpu_rng"])
+    torch.cuda.set_rng_state(checkpoint["cuda_rng"])
+
+    return update, pos, checkpoint["wandb_id"]
+
 
 def split_data(arr, val_seqs, seq_len):
     need = val_seqs * (seq_len + 1)
 
-    eots = np.flatnonzero(arr[:len(arr) - need] == 3)
-    cut = int(eots[-1]) + 1
+    end = len(arr) - need
+    while end > 0:
+        start = max(0, end - 1_000_000)
+        eots = np.flatnonzero(arr[start:end] == 3)
+        if len(eots):
+            cut = start + int(eots[-1]) + 1
+            break
+        end = start
+    else:
+        raise ValueError("No EOT boundary before the requested validation windows")
 
     windows = []
 
@@ -104,7 +172,7 @@ def train_update(update, model, train_cfg, tst, muon_optim, adam_optim, muon_sch
 
     for micro in batch.split(train_cfg.micro_batch):
         x = micro.pin_memory().to("cuda", non_blocking=True)
-        
+
         with torch.autocast("cuda", dtype=torch.bfloat16):
             loss = model(x[:, :-1], x[:, 1:], tst=tst) * (len(micro) / train_cfg.seqs_per_update)
 
@@ -122,54 +190,24 @@ def train_update(update, model, train_cfg, tst, muon_optim, adam_optim, muon_sch
 
 
 
-def train(model, train_cfg, muon_optim, adam_optim, muon_sched, adam_sched, val_sets, data, train_end):
+def train(model, train_cfg, muon_optim, adam_optim, muon_sched, adam_sched, val_sets, data, train_end,
+          model_cfg, start_update, pos, run_id):
     model.train()
-
-    pos = {name: 0 for name in train_cfg.split}
     rows = rows_per_source(train_cfg)
     check_data(train_cfg, rows, train_end)
+    tst_end = int(train_cfg.num_updates * train_cfg.tst_r)
+    cooldown_start = train_cfg.num_updates - train_cfg.cooldown_updates
 
-    saved_pre_cooldown = False
-    saved_pre_tst = False
-    
-
-    for update in range(train_cfg.num_updates):
-        tst = update < int(train_cfg.num_updates * train_cfg.tst_r)
-
-        if not saved_pre_cooldown and update > (train_cfg.num_updates - train_cfg.cooldown_updates):
-            save_checkpoint(
-                Path("tests/models/lr_sweep") / f"{train_cfg.model_name}_stable.pt", 
-                update, 
-                model,
-                muon_optim,
-                adam_optim,
-                muon_sched,
-                adam_sched,
-                pos, 
-            )
-            saved_pre_cooldown = True
-
-        if not saved_pre_tst and not tst and train_cfg.tst_r != 0:
-            save_checkpoint(
-                Path("tests/models/lr_sweep") / f"{train_cfg.model_name}_tst.pt", 
-                update, 
-                model,
-                muon_optim,
-                adam_optim,
-                muon_sched,
-                adam_sched,
-                pos, 
-            )
-            saved_pre_tst = True
-
+    for update in range(start_update, train_cfg.num_updates):
+        tst = update < tst_end
 
         if train_cfg.log and update % train_cfg.eval_every == 0:
             wandb.log(evaluate(model, val_sets, train_cfg.micro_batch, train_cfg.split), step=update)
 
         update_loss, grad_norm = train_update(
             update,
-            model, 
-            train_cfg, 
+            model,
+            train_cfg,
             tst,
             muon_optim,
             adam_optim,
@@ -180,16 +218,47 @@ def train(model, train_cfg, muon_optim, adam_optim, muon_sched, adam_sched, val_
             rows,
         )
 
+        if not torch.isfinite(grad_norm):
+            raise RuntimeError(f"Non-finite grad norm at update {update}")
+
         if train_cfg.log:
             wandb.log({
-                "loss": update_loss.item(), 
-                "grad_norm": grad_norm.item(), 
-                "muon_lr": muon_sched.get_last_lr()[0], 
+                "loss": update_loss.item(),
+                "grad_norm": grad_norm.item(),
+                "muon_lr": muon_sched.get_last_lr()[0],
                 "adam_lr": adam_sched.get_last_lr()[0],
                 "tokens_seen": sum(pos.values())
             }, step=update)
 
-    if train_cfg.log: wandb.log(evaluate(model, val_sets, train_cfg.micro_batch, train_cfg.split), step=train_cfg.num_updates)
+        completed = update + 1
+        saves = []
+        if completed == tst_end:
+            saves.append("tst")
+        if completed == cooldown_start and train_cfg.cooldown_updates:
+            saves.append("stable")
+        if completed % train_cfg.checkpoint_every == 0:
+            saves.append(str(completed))
+        if saves or completed % train_cfg.latest_every == 0 or completed == train_cfg.num_updates:
+            saves.append("latest")
+
+        for suffix in saves:
+            path = train_cfg.save_path / f"{train_cfg.model_name}_{suffix}.pt"
+            started = perf_counter()
+            save_checkpoint(
+                path,
+                completed, model, muon_optim, adam_optim, muon_sched, adam_sched,
+                pos, train_cfg, model_cfg, train_end, run_id,
+            )
+            if suffix == "latest":
+                print(
+                    f"[{datetime.now():%Y-%m-%d %H:%M:%S}] Saved latest checkpoint "
+                    f"at update {completed:,}/{train_cfg.num_updates:,} "
+                    f"in {perf_counter() - started:.2f}s ({path})",
+                    flush=True,
+                )
+
+    if train_cfg.log:
+        wandb.log(evaluate(model, val_sets, train_cfg.micro_batch, train_cfg.split), step=train_cfg.num_updates)
 
 
 
@@ -201,28 +270,25 @@ if __name__ == "__main__":
 
     print(train_cfg.num_updates)
 
-    optim_cfg = OptimConfig()
+    optim_cfg = train_cfg.optim
     muon_sched_cfg = SchedulerConfig(
-        base_lr=optim_cfg.muon_lr, 
+        base_lr=optim_cfg.muon_lr,
         warmup=train_cfg.warmup_updates,
         cooldown=train_cfg.cooldown_updates,
         total=train_cfg.num_updates
     )
     adam_sched_cfg = SchedulerConfig(
-        base_lr=optim_cfg.adam_lr, 
+        base_lr=optim_cfg.adam_lr,
         warmup=train_cfg.warmup_updates,
         cooldown=train_cfg.cooldown_updates,
         total=train_cfg.num_updates
     )
-    train_cfg.optim = optim_cfg
 
     torch.manual_seed(train_cfg.seed)
     torch.set_float32_matmul_precision("high")
 
-    print("-")
     model = MiniK3(model_cfg).to("cuda")
     model.compile(mode="max-autotune-no-cudagraphs")
-    print("-")
 
     muon_optim, adam_optim = init_optim(model, optim_cfg)
 
@@ -231,7 +297,7 @@ if __name__ == "__main__":
 
 
     data = {
-        name: np.memmap(train_cfg.data_dir / f"{name}.bin", dtype="<u2", mode="r") 
+        name: np.memmap(train_cfg.data_dir / f"{name}.bin", dtype="<u2", mode="r")
         for name in train_cfg.split
     }
 
@@ -241,8 +307,28 @@ if __name__ == "__main__":
     for name in train_cfg.split:
         train_end[name], val_sets[name] = split_data(data[name], train_cfg.val_seqs, train_cfg.seq_len)
 
+    latest = train_cfg.save_path / f"{train_cfg.model_name}_latest.pt"
+    start_update = 0
+    pos = {name: 0 for name in train_cfg.split}
+    run_id = None
+
+    if latest.exists():
+        start_update, pos, run_id = load_checkpoint(
+            latest, model, muon_optim, adam_optim, muon_sched, adam_sched,
+            train_cfg, model_cfg, train_end,
+        )
+        print(f"Loaded {latest} at {start_update}/{train_cfg.num_updates} completed updates")
+
+    final = train_cfg.save_path / f"{train_cfg.model_name}_final.pt"
+    if start_update == train_cfg.num_updates:
+        if not train_cfg.profile and not final.exists():
+            atomic_save(model.state_dict(), final)
+
+
     if train_cfg.log:
-        wandb.init(
+        run = wandb.init(
+            id=run_id,
+            resume="must" if run_id else None,
             project="Mini-k3",
             name=train_cfg.model_name,
             config={
@@ -266,7 +352,7 @@ if __name__ == "__main__":
                 "torch": torch.__version__,
             }
         )
-
+        run_id = run.id
 
     train(
         model,
@@ -278,8 +364,13 @@ if __name__ == "__main__":
         val_sets,
         data,
         train_end,
+        model_cfg,
+        start_update,
+        pos,
+        run_id,
     )
 
-    if not train_cfg.profile: torch.save(model.state_dict(), Path("tests/models/lr_sweep") / f"{train_cfg.model_name}_final.pt")
+    if not train_cfg.profile:
+        atomic_save(model.state_dict(), final)
     if train_cfg.log: wandb.finish()
-    
+

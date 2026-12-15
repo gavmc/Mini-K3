@@ -1,4 +1,4 @@
-from pydantic import BaseModel
+from pydantic import BaseModel, PositiveInt
 from pathlib import Path
 
 class ModelConfig(BaseModel):
@@ -18,7 +18,7 @@ class ModelConfig(BaseModel):
 class OptimConfig(BaseModel):
     muon_lr: float = 0.01
     muon_momentum: float = 0.95
-    muon_weight_decay: float = 0.3
+    muon_weight_decay: float = 0.005
 
     adam_lr: float = 0.001
     adam_betas: tuple = (0.9, 0.95)
@@ -53,25 +53,30 @@ class DataConfig(BaseModel):
 
 class TrainConfig(BaseModel):
     model: str = "D150_C"
-    model_name: str = "D150_C_400M_mu010_wd030"
+    model_name: str = "Mini-K3_25B_s6_r030"
     seed: int = 0
-    tokens: int = 400_000_000
+    tokens: int = 25_000_000_000
     seq_len: int = 2048
-    seqs_per_update: int = 40
+    seqs_per_update: int = 120
     micro_batch: int = 10
-    warmup_updates: int = 100
+    warmup_updates: int = 1000
     cooldown_frac: float = 0.2
-    eval_every: int = 100
+    eval_every: int = 500
     val_seqs: int = 240
-    data_dir: Path = Path("data/tokenized/sample-1B")
+    data_dir: Path = Path("data/tokenized/sample-25B")
     split: dict[str, float] = {"fineweb-edu": 0.70, "cosmopedia-v2": 0.15, "stack-edu-Python": 0.15}
 
     optim: OptimConfig = OptimConfig()
+
+    checkpoint_every: PositiveInt = 5000
+    latest_every: PositiveInt = 500
+
+    save_path: Path = Path("runs/25B")
     
     profile: bool = False
     log: bool = True
 
-    tst_r: float = 0.0
+    tst_r: float = 0.3
     tst_s: int = 6
 
     @property

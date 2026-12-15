@@ -20,4 +20,7 @@ AGENTS.md
 wandb/
 data/
 tests/models/
+v4/runs/**/*.pt
+v4/runs/**/*.pt.tmp
 prof/
+runs/
