@@ -515,13 +515,13 @@ TST used bags of six for 1,464 updates, then ordinary training for 3,416. All ev
 - **Measured by Codex on the RTX 3090.** Used the real 25B streams, compiled D150_C, 120 sequences per update, micro-batch 10, W&B disabled and temporary checkpoints. Evaluated ten validation sequences per source. Peak allocation was 20.39 GiB. The 1,352,162,059-byte rolling checkpoint took 2.43 s and 2.05 s in two trials.
 - **Resume check.** Rebuilt the model in the same process after one TST update. Restored weights matched the in-memory snapshot exactly. Optimizer tensors and groups, scheduler states and Torch RNGs matched the saved state. The uninterrupted and resumed second updates matched in loss, LRs and source offsets. A strict equality test on the gradient norm failed. Repeated replays from identical state also differed slightly, with maximum absolute embedding differences up to 0.00000341. The kernel responsible was not isolated. Fresh-process and online W&B resume remain untested. The long run was not started.
 
-## 2026-12-14: pre-launch review of the 25B run (with Claude)
+## 2026-12-14: pre-launch review of the 25B run
 
 Claude read `train.py`, `config.py`, the model, the optimizers and the scheduler, and found no bug that blocks the run. The long run had not been started at the time of this entry.
 
 - **Added by Gavin:** `train()` raises `RuntimeError` when the gradient norm is non-finite, before logging or saving. Previously a NaN update could have overwritten `_latest.pt` within 500 updates. Claude read the change and confirmed the file compiles. The error path has not been triggered in a test.
 - **Measured by Claude, fresh-process resume.** Ran the `train.py` entry point on the 25B streams with W&B off, a scratch save directory and a rolling save every update. One process completed update 1 and exited. A second process loaded that checkpoint, continued at the next warmup LR (Muon 1e-5, then 2e-5) and saved update 2. Peak allocation was 20.38 GiB. This ran before the non-finite check was added, and the result was not compared with an uninterrupted run. Reconnecting to a live W&B run remains untested.
-- **Measured by Claude, full scan of the three streams:**
+- **Full scan of the three streams:**
 
 | Source | Maximum ID | EOT IDs | Documents | Longest run of one ID | Mean tokens per EOT, by tenth of file |
 | --- | ---: | ---: | ---: | ---: | --- |
@@ -534,3 +534,107 @@ Claude read `train.py`, `config.py`, the model, the optimizers and the scheduler
 - **Measured by Claude:** on this machine, replacing a file that another program has open fails with `PermissionError`. Opening `_latest.pt` during a save would therefore stop the run. Use numbered checkpoints for mid-run inspection.
 - **Expected, not measured:** about 3.5 days in total, with roughly the first 25 hours in TST. Ordinary validation loss should look poor until the switch at update 12,201. It was 5.73 shortly before the switch in the 1B run.
 - `tests/checkpoint_test.py`, cited in the automatic checkpoint resume entry, is not in the working tree.
+
+## 2026-12-15 — First 25B run stopped during TST
+
+**Decision and outcome.** Gavin stopped `Mini-K3_25B_s6_r030` (W&B `cl1wsumu`) and chose to restart from scratch. The 11k model scored worse than 10k on every held-out six-token sequence tested. The cause remains unresolved. No replacement recipe was selected during this investigation.
+
+**Run record.** D150_C, seed 0, RTX 3090, compiled FLA training, BF16 autocast, 120 × 2,048 positions per update in 12 micro-batches of 10. Each update read 84 FineWeb-Edu, 18 Cosmopedia-v2 and 18 Stack-Edu Python sequences in order. Six IDs per bag including a full shifted target bag gave 1,475,280 raw IDs per update. CustomMuon used LR 0.01, momentum 0.95 and decay 0.005. AdamW used LR 0.001, betas (0.9, 0.95) and zero decay. Global clip 1.0. The 40,670-update schedule had 1,000 warmup and 8,134 cooldown updates.
+
+- The local W&B run started December 14 at 23:26 Eastern. Its last history row was December 15 at 22:38:29, step 11,342 (zero-based). That is 11,343 logged updates, 16,734,101,040 raw IDs and 2,787,655,680 model positions in about 23 h 12 min. The console ends with a manual `KeyboardInterrupt` inside fused CE. No non-finite gradient exception was logged. The traceback does not establish a CE failure.
+- The last completed save was at update 11,000, 21:53:01 Eastern. No save covers the last 343 logged updates. The run stopped before the planned switch at 12,201, so ordinary training, cooldown and recovery after TST were never tested.
+- Codex read the local W&B history and ran checkpoint diagnostics on the 3090. All interventions were in memory. The 11k snapshot came from a scratch copy after confirming the save message, with Windows delete sharing enabled during the copy. Its update, offsets and validation cuts matched expectations. Use numbered checkpoints for live inspection when available.
+
+### Training loss and gradient norms
+
+W&B logged the training loss on six-token bags and the global gradient norm **before** clipping. The rows below average the indicated zero-based steps. Both learning rates stayed at peak throughout the jump.
+
+| Steps | TST loss | Mean gradient norm | Fraction above 1.0 |
+| --- | ---: | ---: | ---: |
+| 5,000–5,099 | 5.4871 | 0.321 | |
+| 7,000–7,099 | 5.4388 | 0.487 | |
+| 9,900–9,999 | 5.4744 | 0.952 | 29% |
+| 10,630–10,709 | 5.4630 | 1.089 | 70% |
+| 10,830–10,909 | 5.5776 | 1.149 | 83.75% |
+| 11,100–11,199 | 5.5808 | 1.185 | 86% |
+| 11,300–11,342 | 5.5817 | 1.271 | |
+
+Ten-step averages locate the rise around 10,730–10,790. The loss stayed elevated through the stop. Gradient norms had been rising for thousands of updates. Ordinary next-token validation was already volatile during TST. W&B mix was 6.3141 at 8.5k, 6.4969 at 9k, 6.3301 at 9.5k, 6.4213 at 10k, 6.5331 at 10.5k and 6.5214 at 11k. Ordinary validation alone would have missed the timing of the training jump.
+
+### Separating model changes from data difficulty
+
+Codex replayed both checkpoints on identical inputs. To fit alongside training, diagnostics used eager inference, micro-batch 1 and BF16 block linear weights under BF16 autocast. The trainer used compiled micro-batches of 10. The ordinary evaluation reproduced each logged mix within 0.0005. All mixes use 70/15/15 weights.
+
+| Fixed evaluation | Source | 10k | 11k | Change |
+| --- | --- | ---: | ---: | ---: |
+| Six-token TST | FineWeb-Edu | 5.861860 | 5.992535 | +0.130675 |
+| Six-token TST | Cosmopedia-v2 | 5.237270 | 5.335193 | +0.097924 |
+| Six-token TST | Stack-Edu Python | 4.086885 | 4.188723 | +0.101838 |
+| Six-token TST | **Mix** | **5.501925** | **5.623362** | **+0.121437** |
+| Ordinary | FineWeb-Edu | 6.720733 | 6.802500 | +0.081767 |
+| Ordinary | Cosmopedia-v2 | 6.910520 | 7.084392 | +0.173872 |
+| Ordinary | Stack-Edu Python | 4.532825 | 4.650167 | +0.117341 |
+| Ordinary | **Mix** | **6.421015** | **6.521934** | **+0.100919** |
+
+- Each source contributed 240 fixed ordinary windows of 2,049 IDs, reshaped in order to 40 windows of 2,049 bags of six for TST. All 120 TST sequences worsened. The two evaluations share raw data. The 11k checkpoint was worse on held-out data under the objective it was actually training on.
+- For steps 10,630–10,709 and 10,830–10,909, sampled one row per source per step with row index `(13 * (step - start)) % rows_in_source`. Before the jump, weighted replay loss was 5.4653 at 10k and 5.5210 at 11k. After the jump it was 5.5075 and 5.5439. The later sample was harder for both models. The 11k model had trained on both samples, whereas 10k had seen neither. These samples cannot assign an exact share of the jump to data difficulty.
+- Ten-update scans of token entropy, EOT frequency, digit share, vocabulary coverage and top-ten token share around the jump showed no obvious break across the three streams. Those summaries cannot exclude a change in content or difficulty.
+
+### Weights and attention
+
+From 5k to 10k, 239 of 257 state-dict entries with more than 1,000 elements grew in RMS, counting the tied embedding twice. Embedding RMS rose from 0.0732 to 0.1162. The final MLA key projection rose from 0.1712 to 0.2934. From 10k to 11k the largest relative RMS rise was in `final_norm.weight`, 3.4642 to 3.8558 (+11.3%). All checked 11k model weights were finite.
+
+| Upper bound | 5k | 10k | 11k |
+| --- | ---: | ---: | ---: |
+| MLA block 0 | 607.6 | 839.0 | 895.4 |
+| MLA block 1 | 488.6 | 878.9 | 899.2 |
+| MLA block 2 | 502.6 | 793.9 | 813.4 |
+| MLA block 3 | 447.4 | 12,179.3 | 24,161.7 |
+| MLA block 4 | 828.9 | 22,779.2 | 25,441.5 |
+| Output head | 128.3 | 342.4 | 403.1 |
+
+These are spectral bounds. For each MLA head, fold the two RMSNorm gains into Q and K, take the spectral norm of QᵀK, scale by sqrt(640 × 160 / 64), then report the maximum across heads. The output bound uses the largest embedding row norm after folding in the final gain, times sqrt(640). Without gains, the largest QᵀK norm grew from 11.82 to 280.52 in block 3 and 21.81 to 483.12 in block 4 by 10k. Maximum K norms grew from 3.95 to 30.27 and 6.76 to 46.18. Projection growth accounted for most of the increase.
+
+**Single-window probe at 10k.** Used the final FineWeb-Edu slice `[-2049:-1]`, a BF16 model and FP32 causal logits. Block and head indices are zero-based. Each query's offset is the median finite logit and spread is its maximum minus that median. Reported offsets, spreads, peak probabilities and relative top-two gaps are medians across queries.
+
+| Head | Largest logit | Offset | Spread | Relative gap | Peak probability | Mean sigmoid gate | Distinct winning keys |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| B3 H3 | 9,762.7 | 9,058 | 242.5 | 0.0005 | 0.99 | 0.036 | 21 |
+| B4 H0 | 19,075.8 | 18,308 | 260.7 | 0.0009 | 1.00 | 0.139 | 16 |
+| B4 H6 | 2,577.5 | 2,298 | 24.4 | 0.0004 | 0.50 | 0.241 | 41 |
+
+A common logit offset cancels in softmax. The first two heads still showed nearly one-hot attention. Their most frequent keys were position 771 (ID 30, the digit 9 in 1994) and 1,285 (ID 1,607, “ American”). B4 H6 most often chose position 828 (“ don”). Respectively 48.4%, 20.2% and 32.7% of queries chose a key before a previous EOT. None selected EOT in this window.
+
+Across six evenly spaced validation windows per source, B3 H3 selected digits 21.4% of the time at 10k versus 2.35% availability averaged over causal prefixes. B4 H0 selected tokens in adjective-tagged words 28.5% versus 9.1% in the 12 prose windows (NLTK English tagger, approximate). One window overlapped the original probe. The preferences varied across windows. At 11k these shares fell to 8.2% and 23.1%, while B4 H6 newline selections rose from 15.2% to 46.3%. Argmax frequencies alone cannot establish a head's function.
+
+### Do the sharp heads explain the regression?
+
+Codex intervened after the sigmoid gate and before MLA output projection on B3 H3 and B4 H0 together. Zeroing the two output projection column slices at 10k removed their entire contribution. At 11k the equivalent intervention zeroed the gated outputs. Mean replacement used a separate constant 64-vector per head, averaged over all positions and windows of the original model for each checkpoint and objective.
+
+| Weighted loss | 10k | 11k |
+| --- | ---: | ---: |
+| Ordinary, intact | 6.421015 | 6.521934 |
+| Ordinary, both zero | 6.448782 | 6.564925 |
+| Ordinary, both means | 6.420378 | 6.521218 |
+| TST, intact | 5.501925 | 5.623362 |
+| TST, both means | 5.501273 | 5.624750 |
+
+At 10k, replacing only B3 H3 gave 6.420780 and only B4 H0 gave 6.420738 on ordinary validation. The means came from the same windows used for scoring. Small improvements do not establish a generalization gain.
+
+| RMS distance from mean divided by mean vector norm | Ordinary 10k | Ordinary 11k | TST 10k | TST 11k |
+| --- | ---: | ---: | ---: | ---: |
+| B3 H3 | 1.23% | 1.51% | 4.30% | 4.13% |
+| B4 H0 | 5.55% | 5.77% | 11.53% | 12.11% |
+| B4 H6 | 11.35% | 12.48% | unmeasured | unmeasured |
+
+**Interpretation.** The first two heads supplied useful, nearly constant outputs on ordinary validation. Their position-dependent contributions explain little of the regression under either objective. This leaves open the effects of the constants themselves and how the heads affected training. B4 H6 was observed only. The results do not establish that attention saturation, output scale, clipping, the optimizer settings or TST caused the jump. An output-temperature sweep was proposed but never run. No architecture, optimizer or schedule change follows automatically from these results.
+
+### Local evidence and restart
+
+- The gitignored archive is `v4/runs/25B_run_1/`. It contains the numbered 5k and 10k checkpoints, the 11k rolling save, `diag11000/scratch_11000.pt`, `rms_5000_10000.txt`, `mla_argmax_10000.*` and `mla_decoded_keys_10000.csv`.
+- `sink10k/` contains the 10k ablations, variability, key positions, token contexts and scripts. `diag11000/` contains `paired.csv`, `losses.json`, `weights.csv`, `data.csv`, per-head statistics, token tables and scripts. Its `history.csv` is an earlier snapshot through step 11,287. The final count above comes from rereading `v4/wandb/run-20261214_232637-cl1wsumu/run-cl1wsumu.wandb` after the interrupt.
+- Archived scripts hard-code the original `runs/25B/` paths. Adapt paths before reuse to avoid mixing runs. The trainer automatically resumes a matching rolling checkpoint. At the time of archiving, the default `v4/runs/25B/` directory was absent and the config still described run 1.
+
+## 2026-12-15 — Run 2 planning checkpoint
+
+Gavin requested a [run 2 checklist](AGENTS.md#run-2-checklist) in the local, gitignored instructions. Required changes are MLA QK-norm, z-loss at 1e-4 after checking fused CE support, and AdamW decay on the tied embedding. Muon decay, TST fraction and document masking remain open. The plan includes monitoring about every 100 updates, a correctness test and a 400M-token ordinary pilot before launch. No implementation, test or training run was requested at this checkpoint.

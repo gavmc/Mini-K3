@@ -374,3 +374,4 @@ if __name__ == "__main__":
         atomic_save(model.state_dict(), final)
     if train_cfg.log: wandb.finish()
 
+ 
