@@ -153,7 +153,8 @@ def evaluate(model, val_sets, micro_batch, split):
             x = micro.pin_memory().to("cuda", non_blocking=True)
 
             with torch.autocast("cuda", dtype=torch.bfloat16):
-                total += model(x[:, :-1], x[:, 1:]).item() * len(micro)
+                loss, z_loss = model(x[:, :-1], x[:, 1:])
+                total += (loss - z_loss).item() * len(micro)
 
         losses[f"val_loss/{name}"] = total / len(seqs)
 
@@ -165,6 +166,7 @@ def evaluate(model, val_sets, micro_batch, split):
 
 def train_update(update, model, train_cfg, tst, muon_optim, adam_optim, muon_sched, adam_sched, data, pos, rows):
     update_loss = torch.zeros((), device="cuda")
+    update_z_loss = torch.zeros((), device="cuda")
     batch = get_batch(train_cfg, tst, data, rows, pos)
 
     muon_optim.zero_grad(set_to_none=True)
@@ -174,11 +176,16 @@ def train_update(update, model, train_cfg, tst, muon_optim, adam_optim, muon_sch
         x = micro.pin_memory().to("cuda", non_blocking=True)
 
         with torch.autocast("cuda", dtype=torch.bfloat16):
-            loss = model(x[:, :-1], x[:, 1:], tst=tst) * (len(micro) / train_cfg.seqs_per_update)
+            loss, z_loss = model(x[:, :-1], x[:, 1:], tst=tst)
+            scale =  (len(micro) / train_cfg.seqs_per_update)
+
+            loss = loss * scale
+            z_loss = z_loss * scale
 
 
         loss.backward()
         update_loss += loss.detach()
+        update_z_loss += z_loss.detach()
 
     grad_norm = torch.nn.utils.clip_grad_norm_(model.parameters(), train_cfg.optim.grad_clip)
     muon_optim.step()
@@ -186,7 +193,7 @@ def train_update(update, model, train_cfg, tst, muon_optim, adam_optim, muon_sch
     muon_sched.step()
     adam_sched.step()
 
-    return update_loss, grad_norm
+    return update_loss, update_z_loss, grad_norm
 
 
 
@@ -204,7 +211,7 @@ def train(model, train_cfg, muon_optim, adam_optim, muon_sched, adam_sched, val_
         if train_cfg.log and update % train_cfg.eval_every == 0:
             wandb.log(evaluate(model, val_sets, train_cfg.micro_batch, train_cfg.split), step=update)
 
-        update_loss, grad_norm = train_update(
+        update_loss, update_z_loss, grad_norm = train_update(
             update,
             model,
             train_cfg,
@@ -223,7 +230,9 @@ def train(model, train_cfg, muon_optim, adam_optim, muon_sched, adam_sched, val_
 
         if train_cfg.log:
             wandb.log({
-                "loss": update_loss.item(),
+                "loss": (update_loss - update_z_loss).item(),
+                "z_loss": update_z_loss.item(),
+                "total_loss": update_loss.item(),
                 "grad_norm": grad_norm.item(),
                 "muon_lr": muon_sched.get_last_lr()[0],
                 "adam_lr": adam_sched.get_last_lr()[0],

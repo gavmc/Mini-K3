@@ -100,14 +100,14 @@ def init_optim(model: MiniK3, cfg: OptimConfig):
             if isinstance(m, nn.Embedding):
                 adam_params.append(p)
             elif isinstance(m, nn.Conv1d):
-                adam_params.append(p)
+                adam_params_no_decay.append(p)
             elif p.ndim < 2:
                 if hasattr(p, "_no_weight_decay") and p._no_weight_decay == True:
                     adam_params_no_decay.append(p)
                 elif isinstance(m, nn.RMSNorm):
                     adam_params_no_decay.append(p)
                 else:
-                    adam_params.append(p)
+                    adam_params_no_decay.append(p)
             elif mname == "output":
                 continue # <- shares weights with embedding layer
             else:

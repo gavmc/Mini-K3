@@ -22,7 +22,7 @@ class OptimConfig(BaseModel):
 
     adam_lr: float = 0.001
     adam_betas: tuple = (0.9, 0.95)
-    adam_weight_decay: float = 0
+    adam_weight_decay: float = 0.1
 
     grad_clip: float = 1.0
 

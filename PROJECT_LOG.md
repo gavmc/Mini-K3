@@ -638,3 +638,19 @@ At 10k, replacing only B3 H3 gave 6.420780 and only B4 H0 gave 6.420738 on ordin
 ## 2026-12-15 — Run 2 planning checkpoint
 
 Gavin requested a [run 2 checklist](AGENTS.md#run-2-checklist) in the local, gitignored instructions. Required changes are MLA QK-norm, z-loss at 1e-4 after checking fused CE support, and AdamW decay on the tied embedding. Muon decay, TST fraction and document masking remain open. The plan includes monitoring about every 100 updates, a correctness test and a 400M-token ordinary pilot before launch. No implementation, test or training run was requested at this checkpoint.
+
+## 2026-12-16 — Run 2 document isolation
+
+Gavin kept TST at 30% of updates with bags of six, deferred the Muon decay choice and chose FLA `cu_seqlens` for document isolation. Source review confirmed per-head MLA QK RMSNorm, local fused z-loss at 1e-4 with separate logging and AdamW decay of 0.1 on the tied embedding alone.
+
+FLA's installed ShortConvolution and chunk_kda accept packed sequences with batch size one. On the Windows laptop, PyTorch varlen_attn raised "USE_FLASH_ATTENTION was not enabled for build." A small BF16 SDPA test with a causal per-row document mask produced finite gradients. Document isolation and the handling of partial TST bags are pending.
+
+Codex tested an in-memory KDA variant passing offsets [0, 17, 128, 129, 256] to all three convolutions and chunk_kda on the RTX 4060 Laptop GPU. Changing the first segment gave zero maximum absolute change in later outputs. A loss on later positions produced zero gradient on the first segment and finite input gradients overall.
+
+## 2026-12-16 — MLA and FFN projection biases
+
+Gavin enabled biases on `MLA.o_proj` and `FFN.down` and deferred a learned attention sink. In run 1, replacing B3 H3 and B4 H0 with their mean gated outputs preserved ordinary validation loss closely, while zeroing them hurt it. The hypothesis is that explicit biases could supply useful constant contributions and free heads for contextual work. The impact on head behavior, stability and loss remains unmeasured.
+
+Codex instantiated D150_C and its optimizers on CPU. All 25 new bias vectors started at zero and appeared once each in AdamW's zero-decay group. The vocabulary projection shares the embedding weight and has no bias. The five MLA projections add 3,200 parameters and the twenty FFN projections add 12,800. Including the 640 new QK-norm gains, the model now has 158,678,390 parameters.
+
+Document isolation is partially implemented. The ordinary boundary helper starts segments at row starts and EOT inputs. KDA packs rows and passes optional offsets to the three convolutions and the recurrent operator. Trainer and model wiring, MLA masking, TST boundary bags and end-to-end isolation checks are pending.

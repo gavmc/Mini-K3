@@ -50,24 +50,30 @@ class KDA(nn.Module):
         initial_state=None,
         conv_state=None,
         use_cache=False,
+        cu_seqlens=None,
     ):
         
         B, T, _ = x.shape
 
+        if cu_seqlens is not None:
+            x = x.reshape(1, B * T, -1)
+
+        batch, length, _ = x.shape
+
         if conv_state is None:
             conv_state = (None, None, None)
 
-        q, q_state = self.q_conv(self.q_proj(x), cache=conv_state[0], output_final_state=use_cache)
-        k, k_state = self.k_conv(self.k_proj(x), cache=conv_state[1], output_final_state=use_cache)
-        v, v_state = self.v_conv(self.v_proj(x), cache=conv_state[2], output_final_state=use_cache)
+        q, q_state = self.q_conv(self.q_proj(x), cache=conv_state[0], output_final_state=use_cache, cu_seqlens=cu_seqlens)
+        k, k_state = self.k_conv(self.k_proj(x), cache=conv_state[1], output_final_state=use_cache, cu_seqlens=cu_seqlens)
+        v, v_state = self.v_conv(self.v_proj(x), cache=conv_state[2], output_final_state=use_cache, cu_seqlens=cu_seqlens)
 
-        q = q.reshape(B, T, self.n_head, self.dk)
-        k = k.reshape(B, T, self.n_head, self.dk)
-        v = v.reshape(B, T, self.n_head, self.dv)
+        q = q.reshape(batch, length, self.n_head, self.dk)
+        k = k.reshape(batch, length, self.n_head, self.dk)
+        v = v.reshape(batch, length, self.n_head, self.dv)
 
         beta = self.b_proj(x).sigmoid()
 
-        z = self.a_proj(x).reshape(B, T, self.n_head, self.dk)
+        z = self.a_proj(x).reshape(batch, length, self.n_head, self.dk)
 
         gate_input = z.float() + self.dt_bias.float().reshape(1, 1, self.n_head, self.dk)
         g = self.g_min * torch.sigmoid(self.a_log.float().exp()[None, None, :, None] * gate_input)
@@ -85,9 +91,10 @@ class KDA(nn.Module):
             initial_state=initial_state,
             output_final_state=use_cache,
             use_qk_l2norm_in_kernel=True,
+            cu_seqlens=cu_seqlens,
         )
 
-        output_gate = self.g_proj(x).reshape(B, T, self.n_head, self.dv)
+        output_gate = self.g_proj(x).reshape(batch, length, self.n_head, self.dv)
         output = self.o_norm(output) * output_gate.sigmoid()
 
         output = output.reshape(B, T, self.n_head * self.dv)
@@ -108,6 +115,9 @@ class MLA(nn.Module):
         self.n_head = n_head
         self.width = n_head * d_head
 
+        self.q_norm = nn.RMSNorm(d_head)
+        self.k_norm = nn.RMSNorm(d_head)
+
         self.q_proj = nn.Linear(d_model, self.width, bias=False)
 
         self.c_proj = nn.Linear(d_model, d_c, bias=False)
@@ -117,7 +127,7 @@ class MLA(nn.Module):
         self.v_proj = nn.Linear(d_c, self.width, bias=False)
 
         self.g_proj = nn.Linear(d_model, self.width, bias=False)
-        self.o_proj = nn.Linear(self.width, d_model, bias=False)
+        self.o_proj = nn.Linear(self.width, d_model, bias=True)
 
     def forward(self, x, latent_cache=None, use_cache=False):
         B, T, _ = x.shape
@@ -136,10 +146,11 @@ class MLA(nn.Module):
         total_len = c_all.shape[1]
 
         q = self.q_proj(x).reshape(B, T, H, D).transpose(1, 2)
-
         k = self.k_proj(c_all).reshape(B, total_len, H, D).transpose(1, 2)
-
         v = self.v_proj(c_all).reshape(B, total_len, H, D).transpose(1, 2)
+
+        q = self.q_norm(q)
+        k = self.k_norm(k)
 
         if past_len == 0:
             output = F.scaled_dot_product_attention(
@@ -192,7 +203,7 @@ class FFN(nn.Module):
         super().__init__()
         self.gate = nn.Linear(d_model, d_hidden, bias=False)
         self.up = nn.Linear(d_model, d_hidden, bias=False)
-        self.down = nn.Linear(d_hidden, d_model, bias=False)
+        self.down = nn.Linear(d_hidden, d_model, bias=True)
 
     def forward(self, x):
         return self.down(F.silu(self.gate(x)) * self.up(x))

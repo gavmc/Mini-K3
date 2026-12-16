@@ -1,7 +1,7 @@
 from torch import nn
 import torch
 import math
-from fla.modules.fused_linear_cross_entropy import fused_linear_cross_entropy_loss
+from kernels.fused_ce import fused_linear_cross_entropy_loss
 
 from config import ModelConfig
 from model.layers import Block
@@ -82,23 +82,25 @@ class MiniK3(nn.Module):
                     bias=self.output.bias,
                     ignore_index=-100,
                     reduction="mean",
+                    z_loss_coeff=1e-4,
                 )
             
             t = targets.reshape(-1, targets.shape[-1])
-            loss = fused_linear_cross_entropy_loss(
+            loss, z_loss = fused_linear_cross_entropy_loss(
                 x=h,
                 target=t[:, 0],
                 weight=self.output.weight,
                 bias=self.output.bias,
                 ignore_index=-100,
                 reduction="mean",
+                z_loss_coeff=1e-4,
             )
 
             w_rows = self.output.weight[t]
             z_t = torch.einsum("nd,nsd->ns", h.float(), w_rows.float())
             correction = (z_t[:, 0] - z_t.mean(dim=-1)).mean()
 
-            return loss + correction
+            return loss + correction, z_loss
 
         logits = self.output(x)
 
