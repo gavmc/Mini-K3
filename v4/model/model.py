@@ -5,7 +5,7 @@ from kernels.fused_ce import fused_linear_cross_entropy_loss
 
 from config import ModelConfig
 from model.layers import Block
-from util import check_config
+from util import EOT_ID, check_config
 
 class MiniK3(nn.Module):
     def __init__(self, cfg: ModelConfig, checkpoint=None):
@@ -49,9 +49,26 @@ class MiniK3(nn.Module):
             for ffn in block.ffns:
                 nn.init.normal_(ffn.down.weight, mean=0.0, std=residual_std)
 
-    def forward(self, input_ids, targets=None, cache=None, use_cache=False, tst=False):
+    def forward(
+        self,
+        input_ids,
+        targets=None,
+        cache=None,
+        use_cache=False,
+        tst=False,
+        cu_seqlens=None,
+        attn_mask=None,
+    ):
 
-        if tst:
+        if tst and cu_seqlens is not None:
+            positions = torch.arange(input_ids.shape[-1], device=input_ids.device)
+            last_eot = torch.where(input_ids == EOT_ID, positions, -1).amax(dim=-1, keepdim=True)
+            input_mask = positions >= last_eot
+
+            emb = self.embedding(input_ids).float()
+            x = (emb * input_mask.unsqueeze(-1)).sum(dim=-2)
+            x = x / input_mask.sum(dim=-1, keepdim=True)
+        elif tst:
             x = self.embedding(input_ids).float().mean(axis=-2)
         else:
             x = self.embedding(input_ids)
@@ -67,6 +84,8 @@ class MiniK3(nn.Module):
                 x,
                 cache=cache[i],
                 use_cache=use_cache,
+                cu_seqlens=cu_seqlens,
+                attn_mask=attn_mask,
             )
             new_cache.append(block_cache)
 
@@ -98,7 +117,16 @@ class MiniK3(nn.Module):
 
             w_rows = self.output.weight[t]
             z_t = torch.einsum("nd,nsd->ns", h.float(), w_rows.float())
-            correction = (z_t[:, 0] - z_t.mean(dim=-1)).mean()
+
+            if cu_seqlens is not None:
+                # As a target, the same bag ends at its first EOT. The first slot is always valid.
+                first_eot = torch.where(t == EOT_ID, positions, t.shape[-1]).amin(dim=-1, keepdim=True)
+                target_mask = positions <= first_eot
+                mean_z = (z_t * target_mask).sum(dim=-1) / target_mask.sum(dim=-1)
+            else:
+                mean_z = z_t.mean(dim=-1)
+
+            correction = (z_t[:, 0] - mean_z).mean()
 
             return loss + correction, z_loss
 

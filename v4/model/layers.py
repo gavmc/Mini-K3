@@ -129,7 +129,7 @@ class MLA(nn.Module):
         self.g_proj = nn.Linear(d_model, self.width, bias=False)
         self.o_proj = nn.Linear(self.width, d_model, bias=True)
 
-    def forward(self, x, latent_cache=None, use_cache=False):
+    def forward(self, x, latent_cache=None, use_cache=False, attn_mask=None):
         B, T, _ = x.shape
         H, D = self.n_head, self.d_head
 
@@ -152,7 +152,15 @@ class MLA(nn.Module):
         q = self.q_norm(q)
         k = self.k_norm(k)
 
-        if past_len == 0:
+        if attn_mask is not None:
+            output = F.scaled_dot_product_attention(
+                q, k, v,
+                attn_mask=attn_mask,
+                is_causal=False,
+                dropout_p=0.0,
+            )
+
+        elif past_len == 0:
             output = F.scaled_dot_product_attention(
                 q, k, v,
                 is_causal=True,
@@ -229,7 +237,7 @@ class Block(nn.Module):
 
         self.ffn_norms = nn.ModuleList([nn.RMSNorm(cfg.d_model) for _ in range(4)])
 
-    def forward(self, x, cache=None, use_cache=False):
+    def forward(self, x, cache=None, use_cache=False, cu_seqlens=None, attn_mask=None):
         can_checkpoint = self.training and torch.is_grad_enabled() and cache is None and not use_cache
 
         if cache is None:
@@ -249,6 +257,7 @@ class Block(nn.Module):
                         attn_input,
                         initial_state=state,
                         conv_state=conv_state,
+                        cu_seqlens=cu_seqlens,
                         use_cache=use_cache,
                         use_reentrant=False
                     )
@@ -257,6 +266,7 @@ class Block(nn.Module):
                         attn_input,
                         initial_state=state,
                         conv_state=conv_state,
+                        cu_seqlens=cu_seqlens,
                         use_cache=use_cache,
                     )
 
@@ -267,6 +277,7 @@ class Block(nn.Module):
                         self.attns[i],
                         attn_input,
                         latent_cache=cache[i],
+                        attn_mask=attn_mask,
                         use_cache=use_cache,
                         use_reentrant=False,
                     )
@@ -274,6 +285,7 @@ class Block(nn.Module):
                     mixed, latent_cache = self.attns[i](
                         attn_input,
                         latent_cache=cache[i],
+                        attn_mask=attn_mask,
                         use_cache=use_cache,
                     )
 

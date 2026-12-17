@@ -1,3 +1,4 @@
+import gc
 from datetime import datetime
 from time import perf_counter
 
@@ -9,6 +10,7 @@ from config import *
 from optimization.optim import init_optim
 from optimization.scheduler import WSDScheduler
 from model.model import MiniK3
+from util import EOT_ID, document_boundaries, document_mask
 
 
 def atomic_save(state, path):
@@ -85,7 +87,7 @@ def split_data(arr, val_seqs, seq_len):
     end = len(arr) - need
     while end > 0:
         start = max(0, end - 1_000_000)
-        eots = np.flatnonzero(arr[start:end] == 3)
+        eots = np.flatnonzero(arr[start:end] == EOT_ID)
         if len(eots):
             cut = start + int(eots[-1]) + 1
             break
@@ -141,6 +143,15 @@ def get_batch(cfg, tst, data, rows, pos):
     return torch.from_numpy(np.stack(out).astype(np.int64))
 
 
+def batch_loss(model, x, tst=False):
+    input_ids = x[:, :-1]
+    targets = x[:, 1:]
+    cu_seqlens, doc_ids = document_boundaries(input_ids)
+    attn_mask = document_mask(doc_ids)
+
+    return model(input_ids, targets, tst=tst, cu_seqlens=cu_seqlens, attn_mask=attn_mask)
+
+
 @torch.no_grad()
 def evaluate(model, val_sets, micro_batch, split):
     model.eval()
@@ -153,7 +164,7 @@ def evaluate(model, val_sets, micro_batch, split):
             x = micro.pin_memory().to("cuda", non_blocking=True)
 
             with torch.autocast("cuda", dtype=torch.bfloat16):
-                loss, z_loss = model(x[:, :-1], x[:, 1:])
+                loss, z_loss = batch_loss(model, x)
                 total += (loss - z_loss).item() * len(micro)
 
         losses[f"val_loss/{name}"] = total / len(seqs)
@@ -164,7 +175,7 @@ def evaluate(model, val_sets, micro_batch, split):
     return losses
 
 
-def train_update(update, model, train_cfg, tst, muon_optim, adam_optim, muon_sched, adam_sched, data, pos, rows):
+def train_update(update, model, train_cfg, tst, muon_optim, adam_optim, muon_sched, adam_sched, data, pos, rows, first_update=False):
     update_loss = torch.zeros((), device="cuda")
     update_z_loss = torch.zeros((), device="cuda")
     batch = get_batch(train_cfg, tst, data, rows, pos)
@@ -176,14 +187,18 @@ def train_update(update, model, train_cfg, tst, muon_optim, adam_optim, muon_sch
         x = micro.pin_memory().to("cuda", non_blocking=True)
 
         with torch.autocast("cuda", dtype=torch.bfloat16):
-            loss, z_loss = model(x[:, :-1], x[:, 1:], tst=tst)
-            scale =  (len(micro) / train_cfg.seqs_per_update)
+            loss, z_loss = batch_loss(model, x, tst=tst)
+            scale = len(micro) / train_cfg.seqs_per_update
 
             loss = loss * scale
             z_loss = z_loss * scale
 
 
         loss.backward()
+
+        if first_update:
+            gc.collect()
+
         update_loss += loss.detach()
         update_z_loss += z_loss.detach()
 
@@ -197,8 +212,7 @@ def train_update(update, model, train_cfg, tst, muon_optim, adam_optim, muon_sch
 
 
 
-def train(model, train_cfg, muon_optim, adam_optim, muon_sched, adam_sched, val_sets, data, train_end,
-          model_cfg, start_update, pos, run_id):
+def train(model, train_cfg, muon_optim, adam_optim, muon_sched, adam_sched, val_sets, data, train_end, model_cfg, start_update, pos, run_id):
     model.train()
     rows = rows_per_source(train_cfg)
     check_data(train_cfg, rows, train_end)
@@ -223,6 +237,7 @@ def train(model, train_cfg, muon_optim, adam_optim, muon_sched, adam_sched, val_
             data,
             pos,
             rows,
+            first_update=update == start_update or update == tst_end,
         )
 
         if not torch.isfinite(grad_norm):
@@ -382,5 +397,3 @@ if __name__ == "__main__":
     if not train_cfg.profile:
         atomic_save(model.state_dict(), final)
     if train_cfg.log: wandb.finish()
-
- 
