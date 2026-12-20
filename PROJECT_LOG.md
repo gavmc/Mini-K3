@@ -666,3 +666,59 @@ On the RTX 3090, compiled TST ran out of memory at micro-batch 10 during early g
 Codex tested compiled D150_C on the 3090 with real data, 120 rows per update and micro-batch 10. A short evaluation on ten end-of-stream windows per source and five calls to `train_update` (three TST then two ordinary) completed with finite losses and gradient norms. The second TST update took 7.87 s and peaked at 21.35 GiB allocated. The second ordinary update took 7.72 s and peaked at 21.05 GiB. Dynamo warned about recompilation in an FLA wrapper at the switch. These are single-update observations. No checkpoints or W&B runs were written. Long-run behavior and resuming with the workaround are untested.
 
 `python -m tests.document_mask_test` passed on a small CUDA model with activation checkpointing off and on. It checks row and EOT offsets, causal mask entries, ordinary and TST agreement with unmasked loss on rows without EOT, forward and input-gradient isolation, finite parameter gradients and agreement with explicit per-bag token loss averaging through the first EOT.
+
+## 2026-12-19 to 2026-12-20 — Run 2 progress, 20k benchmarks, cache/weight checks, SFT dataset decisions
+
+### Run 2 live status (from Gavin's W&B screenshots)
+
+- Run 2 (`Mini-K3_25B_s6_r030`, D150_C with MLA QK-norm, z-loss 1e-4, tied-embedding AdamW decay 0.1, `MLA.o_proj` and `FFN.down` biases, document masking, Muon WD 0.005) passed the 12,201 TST switch cleanly without Run 1's gradient-norm creep or 10.7k loss regression.
+- **Measured (W&B screenshots):**
+  - Step 22,796 (20,605,235,760 raw IDs seen, constant peak LR 0.01 / 0.001, cooldown starts at 32,536): train `loss` 2.53201, `z_loss` 0.0022512, `total_loss` 2.53427, pre-clip `grad_norm` 0.2125. Single expected grad-norm spike (~6.5) at the 12,201 switch, recovering immediately.
+  - Step 22,500 ordinary document-masked validation: `val_loss/mix` **2.58384** (`fineweb-edu` 2.96005, `cosmopedia-v2` 2.02327, `stack-edu-Python` 1.38877).
+
+### Pretrain benchmark harness and 20,000-checkpoint scores
+
+- Installed `lm-eval==0.4.13` into `v4/.venv` (no existing packages modified) and added it to `v4/requirements.txt`.
+- Added `v4/tests/pretrain/benchmark.py` (`MiniK3LM` subclass of `TemplateLM`, length-sorted right-padded batching, FP32 log-softmax, optional `--prepend-eot`) and `v4/tests/pretrain/tasks/arithmark3.yaml` (`AxiomicLabs/Arithmark-3.0`, `target_delimiter: ""`, `doc_to_target: "{{label}}"`).
+- **Measured by Gavin on the laptop RTX 4060** using `v4/runs/25B/Mini-K3_25B_s6_r030_20000.pt` (update 20,000 / 40,670; ~4.92B model positions, 19.92B raw IDs, pre-cooldown, `--batch-size 16`). Saved to `v4/tests/pretrain/results_20000.json` and `v4/tests/pretrain/results_20000_eot.json`:
+
+| Task | Metric | 20k default | 20k `--prepend-eot` | Stderr (default / EOT) |
+| --- | --- | ---: | ---: | ---: |
+| `hellaswag` | `acc` / `acc_norm` | 0.3064 / **0.3455** | 0.3087 / **0.3466** | ±0.0046 / ±0.0047 |
+| `arc_easy` | `acc` / `acc_norm` | **0.5295** / 0.4739 | **0.5324** / 0.4714 | ±0.0102 / ±0.0102 |
+| `arc_challenge` | `acc` / `acc_norm` | 0.2235 / **0.2679** | 0.2142 / **0.2671** | ±0.0122 / ±0.0129 |
+| `sciq` | `acc` / `acc_norm` | **0.7750** / 0.6900 | **0.7890** / 0.7180 | ±0.0132 / ±0.0129 |
+| `piqa` | `acc` / `acc_norm` | 0.6551 / **0.6638** | 0.6518 / **0.6632** | ±0.0111 / ±0.0110 |
+| `lambada_openai` | `acc` / `perplexity` | **0.3031** / 58.18 | **0.3082** / **55.17** | ±0.0064 / ±2.28 |
+| `arithmark3` | `acc` / `acc_norm` | 0.3500 / **0.3520** | 0.3560 / **0.3570** | ±0.0151 / ±0.0152 |
+
+- Prepending `<|endoftext|>` gave modest gains on the longer-context tasks (`sciq` +1.4% `acc` / +2.8% `acc_norm`, `lambada_openai` −3.01 perplexity / +0.51% `acc`) and was roughly flat on shorter prompts.
+
+### Gates 2 & 3, weight RMS, and MLA logit check on the 20,000 checkpoint
+
+- **Measured** via a one-off scratch script on the laptop RTX 4060 against `Mini-K3_25B_s6_r030_20000.pt` (40-token prompt with leading `EOT_ID`):
+  - **Gate 2 (FP32):** full vs. token-by-token (`fused_recurrent_kda`) `max_abs=0.0167`, `mean_abs=0.00062`, 100% argmax match; full vs. prefill-32 + decode-8 `max_abs=0.0101`, 100% argmax match; full vs. chunked (`16×3`, testing `chunk_kda` initial state and MLA offset mask) `max_abs=0.0026`, 100% argmax match. Under BF16 autocast: `max_abs=0.125` (1 ULP) across all three modes, 100% argmax match on token-by-token and prefill+decode, 97.5% on chunked.
+  - **Gate 3 (prefix branching):** cloned caches matched unbranched full-sequence outputs (`max_abs=0.125` in BF16). Confirmed experimentally that reusing an uncloned cache mutates FLA's convolution cache in place (`uncloned_conv_mutated_in_place=True`).
+  - **Weight RMS & MLA health (zero non-finite params):** `embedding.weight` RMS `0.0723` (vs. Run 1's `0.1162` at 10k); `final_norm.weight` RMS `1.9909` (vs. Run 1's `3.464` at 10k and `3.856` at 11k); MLA `q_norm`/`k_norm` RMS `1.81`–`2.12`; `MLA.o_proj.bias` RMS `0.061`–`0.087`; `FFN.down.bias` RMS `0.058`–`0.113`. Top 12 largest RMS parameters overall are all `KDA.dt_bias` (`4.95`–`5.09`, consistent with init).
+  - **MLA attention probe (512-token passage with leading `EOT_ID`):** max causal attention logit across all 50 heads was `17.8`–`33.0` (vs. Run 1's `9,763` on B3 H3 and `19,076` on B4 H0), with active sigmoid output gates (`0.13`–`0.64`) and output `logsumexp` RMS `4.14` (implied z-loss `0.00171`). Several heads placed 20–30% average attention mass on position 0 (`<|endoftext|>`).
+
+### SFT dataset selection and recipe decisions
+
+- **Measured** (250 streamed examples per dataset, encoded with `v4/tokenizer/tokenizer-32K.json` to check length survival at 2,048 context and CJK character rate):
+  - `HuggingFaceTB/smol-smoltalk`: p50 901, p90 1,373, 98.4% ≤ 2K, 0.0% CJK.
+  - `HuggingFaceTB/smoltalk2` (`SFT` config): `smoltalk_systemchats_Qwen3_32B_think` (27,436 rows; p50 934, 94.4% ≤ 2K, 1.6% CJK) and `smoltalk_everyday_convs_reasoning_Qwen3_32B_think` (2,057 rows; p50 1,427, 95.2% ≤ 2K, 0.4% CJK).
+  - `SmallDoge/SmallThoughts` (100,000 train rows): p50 962, p90 1,341, 98.4% ≤ 2K, 0.8% CJK (uses `<|begin_of_thought|>` / `<|end_of_thought|>`).
+  - `nvidia/OpenMathInstruct-1` (~1.8M correct rows with many solutions per unique GSM8K/MATH question): p50 229, p90 341, 100% ≤ 1K, 0.0% CJK.
+  - `project-numina/NuminaMath-TIR` (72,441 train rows): p50 688, p90 1,351, 98.0% ≤ 2K, 0.0% CJK.
+- **Decisions (Gavin):**
+  - Keep SFT at 2,048 context for now (skip long OpenThoughts 10k–20k traces and defer any context extension).
+  - Lock in six SFT datasets (exact subsampling/mix counts TBD when writing prep scripts; deduplicate `OpenMathInstruct-1` per question and filter `is_correct == True`, drop > 2,048 tokens without truncation, and filter out CJK rows):
+    1. `HuggingFaceTB/smol-smoltalk`
+    2. `nvidia/OpenMathInstruct-1`
+    3. `project-numina/NuminaMath-TIR`
+    4. `SmallDoge/SmallThoughts`
+    5. `HuggingFaceTB/smoltalk2` (`SFT` / `smoltalk_systemchats_Qwen3_32B_think`)
+    6. `HuggingFaceTB/smoltalk2` (`SFT` / `smoltalk_everyday_convs_reasoning_Qwen3_32B_think`)
+  - Use empty `<think>\n</think>\n` on non-thinking turns for structural consistency.
+  - Mix and shuffle all sources together rather than sequential dataset-by-dataset stages.
+  - Keep `CustomMuon + AdamW` for SFT. SFT scripts will be implemented by Gavin later.
