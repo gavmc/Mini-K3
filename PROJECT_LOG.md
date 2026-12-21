@@ -786,3 +786,25 @@ LAMBADA last-word perplexity was 32.66 ± 1.27, down from 75.26 at 15k. The [loc
 | Stack-Edu Python | 601 | 1,566,120 | 1.241292 | 0.562037 |
 
 For each source, total bits = mean loss × 491,520 / ln(2). Weighting both bits and bytes by the training token mix gives 1,687,900.07 / 2,156,585.35 = **0.782673 BPB**. This accounts for different average token lengths across sources. The earlier pilot estimates used training characters per token.
+
+## 2026-12-21 — Same-harness reference model comparison
+
+**Measured on the desktop RTX 3090** in `v4/.venv` (`torch 2.13.0`, `transformers 5.19.0`, `lm-eval 0.4.13`, `fla 0.5.2`) using a `TemplateLM` wrapper over `AutoModelForCausalLM` mirroring `MiniK3LM` in [benchmark.py](v4/tests/pretrain/benchmark.py) (length-sorted right-padded batching, BF16 autocast, FP32 log-softmax, no extra BOS/EOT prepending, same seven tasks including [arithmark3.yaml](v4/tests/pretrain/tasks/arithmark3.yaml)). `lm-eval`'s built-in `hf` backend was bypassed because `accelerate` is not installed in `v4/.venv`. Batch size was 128 for GPT-2 and SmolLM, and 64 for both Olmicro checkpoints after OOM at 128 on Olmicro's 100K vocabulary. Right-pad causality checks passed (`max_abs_diff = 0.00000` in BF16 for GPT-2 and Olmicro; `2.53e-5` max / `3.71e-6` mean with 100% argmax agreement in FP32 for SmolLM-135M).
+
+Outputs saved under `v4/tests/pretrain/refs/`: `results_gpt2.json`, `results_smollm_135m.json`, `results_smollm2_135m.json`, `results_olmicro_275m_final.json`, and `results_olmicro_275m_21b.json`. Values below are percentages (plus LAMBADA perplexity); Mini-K3 rows are read from [results_30k.json](v4/tests/pretrain/results_30k.json) and [results_final.json](v4/tests/pretrain/results_final.json).
+
+| Model | Params (non-emb) | Tokens | HellaSwag (`acc_norm`) | ARC-E (`acc`) | ARC-C (`acc_norm`) | SciQ (`acc` / `norm`) | PIQA (`acc`) | LAMBADA (`acc` / ppl) | ArithMark-3 (`acc_norm`) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `openai-community/gpt2` | 124M (~85M) | ~40B | 31.37 | 43.52 | 22.95 | 73.30 / 63.20 | 62.79 | 30.86 / 38.43 | 34.80 |
+| `allenai/olmicro-275m-base` (`stage1-step0008000`, pre-cooldown) | 275M (211M) | ~21B | 34.38 | 50.63 | 26.79 | 79.40 / 71.90 | 63.82 | 30.70 / 42.16 | 36.60 |
+| Mini-K3 D150_C 30k (pre-cooldown) | 159M (138M) | 22.4B raw (~7.4B pos) | 35.79 | 54.63 | 28.33 | 79.70 / 71.80 | 65.07 | 29.38 / 54.23 | 35.70 |
+| **Mini-K3 D150_C final** | **159M (138M)** | **25B raw (~10B pos)** | **38.75** | **56.94** | **27.73** | **84.30 / 74.10** | **66.49** | **35.13 / 32.66** | **36.90** |
+| `HuggingFaceTB/SmolLM-135M` | 135M (~106M) | 600B | 42.63 | 61.57 | 29.01 | 83.40 / 74.80 | 68.17 | 37.45 / 32.36 | 37.50 |
+| `HuggingFaceTB/SmolLM2-135M` | 135M (~106M) | 2T | 43.00 | 64.39 | 29.52 | 84.20 / 78.40 | 68.06 | 42.77 / 19.06 | 38.60 |
+| `allenai/olmicro-275m-base` (final) | 275M (211M) | 623B | 41.75 | 61.49 | 30.72 | 91.40 / 89.60 | 66.65 | 40.73 / 18.46 | 61.40 |
+
+- **Pre-cooldown, token-matched vs. Olmicro-275M @ 21B:** Mini-K3 30k led on HellaSwag (+1.41), ARC-Easy (+4.00), ARC-Challenge (+1.54), and PIQA (+1.25), tied on SciQ and ArithMark-3 (within one standard error), and trailed on LAMBADA (perplexity 54.23 vs. 42.16). Data mixes differ (Mini-K3's 70/15/15 educational + Python mix vs. Dolma 3's broader web/book coverage), and Mini-K3 30k used fewer non-embedding parameters (138M vs. 211M) and fewer model positions (~7.4B vs. ~21B).
+- **Final Mini-K3 vs. GPT-2 124M:** ahead on all seven tasks (+2.1 to +13.4 percentage points; LAMBADA −5.77 perplexity).
+- **Final Mini-K3 vs. SmolLM-135M (600B) and SmolLM2-135M (2T):** ahead of SmolLM-135M on SciQ `acc` (84.30 vs. 83.40, matching SmolLM2-135M's 84.20), matched SmolLM-135M's LAMBADA perplexity (32.66 vs. 32.36), within roughly one standard error on ARC-Challenge and ArithMark-3, and behind SmolLM-135M by 1.68 pts on PIQA, 3.88 pts on HellaSwag, and 4.63 pts on ARC-Easy.
+- **Final Mini-K3 vs. Olmicro-275M final (623B):** essentially tied on PIQA (66.49 vs. 66.65) and within 3.0 pts on HellaSwag and ARC-Challenge; Olmicro pulled sharply ahead on SciQ (91.40%) and ArithMark-3 (61.40%, +24.8 pts over its 21B checkpoint), consistent with Dolmino mid-training.
+- Reference-model validation BPB on Mini-K3's 25B validation windows remains undone.
