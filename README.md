@@ -6,7 +6,7 @@ Mini-K3 is an independent PyTorch research project exploring Kimi-inspired archi
 
 The practical question is which ideas improve a useful small model under a limited training budget. The target behaviors are instruction following, rewriting, short summarization, copying names and numbers, following list constraints, and clean stopping.
 
-> **December 16, 2026 · Preparing for 25B run 2.** The current D150_C model has 158,678,390 parameters and a 2,048-position context. The first 25B run stopped during token-superposition training after held-out loss rose. The revised trainer passed a five-update check on the RTX 3090. Long-run stability is still open.
+> **December 21, 2026 · D150_C completed pretraining.** The 158,678,390-parameter model read 25B raw token IDs in 82 h 43 min on one RTX 3090. Its final weighted next-token validation loss was **2.3803 nats/token (0.7827 bits per byte)**.
 
 [Training results](#training-results) · [Getting started](#getting-started) · [Training and resume](#training-and-resume) · [Project log](PROJECT_LOG.md)
 
@@ -14,13 +14,42 @@ This is an educational research project and an independent implementation, with 
 
 ## Training results
 
-### What happened in run 1?
+### D150_C · 25B raw tokens
 
-The first run stopped after 11,343 updates, before the planned switch to ordinary training at 12,201. Between checkpoints 10,000 and 11,000, loss on the same held-out six-token bags rose from **5.5019 to 5.6234**. All 120 sequences got worse. The cause remains unknown.
+Run 2 processed **9,995,059,200 model positions** in 40,670 updates. The first 12,201 updates used token-superposition training (TST) with six tokens per bag. The remaining 28,469 used ordinary next-token prediction. The final evaluation was the best of 83 on every source.
 
-For run 2, D150_C adds per-head MLA query/key normalization, biases on the MLA output and FFN down projections, document masking, a z-loss penalty and weight decay on the tied embedding. The revised model completed three TST updates and two ordinary updates on real data with finite losses and gradient norms. Peak allocated memory on the second TST update was 21.35 GiB at micro-batch 10.
+| Validation source | Token weight | Loss (nats/token) | Bits per byte ↓ |
+| --- | ---: | ---: | ---: |
+| FineWeb-Edu | 70% | 2.7550 | 0.8862 |
+| Cosmopedia-v2 | 15% | 1.7705 | 0.4976 |
+| Stack-Edu Python | 15% | 1.2413 | 0.5620 |
+| **Weighted mix** | **100%** | **2.3803** | **0.7827** |
 
-Before restarting, the plan is to run a 400M-token ordinary pilot at 120 sequences per update and improve monitoring of held-out TST loss, attention logits and gradient clipping. A 20B ordinary baseline is planned after the 25B run. V4 generation and instruction tuning remain future work.
+Bits per byte (BPB) divides prediction loss in bits by the number of text bytes in the scored targets. The mix applies the 70/15/15 weights to both totals before division. EOT predictions contribute loss and zero text bytes.
+
+Validation uses 240 fixed, document-masked windows per source, excludes z-loss and measures ordinary next-token prediction throughout. The mix fell from 6.4172 at update 12,000 to 2.8804 after just 299 ordinary updates. It reached 2.5383 just before cooldown and 2.3803 at completion, equivalent to a weighted perplexity of 10.81.
+
+### Final base-model benchmarks
+
+The [evaluation script](v4/tests/pretrain/benchmark.py) uses `lm-eval` to score continuations. The [final results](v4/tests/pretrain/results_final.json) cover 22,581 examples. Length-normalized accuracy uses the harness’s `acc_norm` metric where available.
+
+| Task | Examples | Accuracy | Length-normalized accuracy |
+| --- | ---: | ---: | ---: |
+| HellaSwag | 10,042 | 33.35% | 38.75% |
+| ARC-Easy | 2,376 | 56.94% | 50.13% |
+| ARC-Challenge | 1,172 | 23.38% | 27.73% |
+| SciQ | 1,000 | 84.30% | 74.10% |
+| PIQA | 1,838 | 66.49% | 66.38% |
+| LAMBADA (OpenAI) | 5,153 | 35.13% | — |
+| Arithmark-3.0 | 1,000 | 36.60% | 36.90% |
+
+LAMBADA last-word perplexity was **32.66**. From [15k updates](v4/tests/pretrain/results_15k.json) to the final checkpoint, LAMBADA accuracy rose from 27.03% to 35.13% and normalized HellaSwag accuracy rose from 33.21% to 38.75%.
+
+These scores measure the pretrained model. Instruction following and open-ended generation still need separate evaluation. See the [project log](PROJECT_LOG.md) for scoring details, timings and diagnostics.
+
+### What changed after run 1?
+
+The first run stopped after 11,343 updates. Between 10k and 11k, loss on the same 120 held-out six-token sequences rose from 5.5019 to 5.6234. Every sequence got worse. Run 2 added MLA query/key RMSNorm, MLA output and FFN down-projection biases, document masking, z-loss and tied embedding decay. Training loss stayed near 5.34 through the earlier trouble spot. The changes were tested together, so the cause of the first regression remains open.
 
 ### Earlier comparison at equal model positions
 
@@ -208,7 +237,7 @@ This [test](v4/tests/document_mask_test.py) uses a small model and synthetic inp
 
 ## Training and resume
 
-**The default command starts a full 25B run.** The sample above is too small for these settings. The large dataset and its one-off preparation scripts are local. To use the defaults, supply the same three headerless `.bin` streams under `v4/data/tokenized/sample-25B/`. For a smaller run, adjust the data directory, budget, warmup, evaluation interval and run name in [`TrainConfig`](v4/config.py). The older `tests/runs/sample_train.py` expects the previous scalar loss interface.
+**The default command starts or resumes a full 25B run.** Use a fresh run name or save directory for an independent run. The sample above is too small for these settings. The large dataset and its one-off preparation scripts are local. To use the defaults, supply the same three headerless `.bin` streams under `v4/data/tokenized/sample-25B/`. For a smaller run, adjust the data directory, budget, warmup, evaluation interval and run name in [`TrainConfig`](v4/config.py). The older `tests/runs/sample_train.py` expects the previous scalar loss interface.
 
 From `v4/`, with the project environment active and W&B configured for the default logging path, run the [trainer](v4/train.py).
 
@@ -227,7 +256,7 @@ Each update accumulates 12 micro-batches of 10 rows × 2,048 positions. The full
 - **Start fresh** with a unique `model_name` or a separate `save_path`. The trainer refreshes the rolling checkpoint every 500 updates, at milestones and at completion. It writes numbered checkpoints every 5,000 updates, plus `_tst.pt` at the switch and `_stable.pt` before cooldown. The final `_final.pt` contains weights only.
 - **Inspect a numbered checkpoint** while training. On Windows, opening the rolling file can block its replacement and stop training.
 
-Early compiled micro-batches ran out of memory on the 3090 during testing. The trainer now collects Python garbage between micro-batches on the first update after startup, resume and the phase switch. The short check passed. Long runs and resume with this workaround still need verification.
+Early compiled micro-batches ran out of memory on the 3090 during testing. The trainer collects Python garbage between micro-batches on the first update after startup, resume and the phase switch. Run 2 completed with this workaround. Full-scale resume still needs verification.
 
 ## V4 synthetic benchmark
 

@@ -97,7 +97,7 @@ class TrainConfig(BaseModel):
 
 class SFT(BaseModel):
     # source, subset, split, streaming?, tokens 
-    sources: dict[tuple[str,str|None,str,bool,int]] = {
+    sources: list[tuple[str,str|None,str,bool,int]] = {
         ("HuggingFaceTB/smol-smoltalk", None, "train", False, 460_000),
         ("HuggingFaceTB/smoltalk2", "SFT", "smoltalk_systemchats_Qwen3_32B_think", False, 28_000),
         ("HuggingFaceTB/smoltalk2", "SFT", "smoltalk_everyday_convs_reasoning_Qwen3_32B_think", False, 28_000),

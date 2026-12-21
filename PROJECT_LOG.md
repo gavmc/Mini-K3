@@ -722,3 +722,67 @@ Codex tested compiled D150_C on the 3090 with real data, 120 rows per update and
   - Use empty `<think>\n</think>\n` on non-thinking turns for structural consistency.
   - Mix and shuffle all sources together rather than sequential dataset-by-dataset stages.
   - Keep `CustomMuon + AdamW` for SFT. SFT scripts will be implemented by Gavin later.
+
+## 2026-12-21 — D150_C completed 25B pretraining on one RTX 3090
+
+**Measured by Codex from the local W&B history for `k5k2mbe3`** (`Mini-K3_25B_s6_r030`, seed 0). The run started December 17 at 17:04 Eastern and wrote final weights December 21 at 03:48. W&B recorded 297,786 seconds (82 h 43 min), 40,670 training updates and 83 evaluations. The last evaluation at 40,670 was validation only. All three sources and the mix reached their lowest logged losses there.
+
+### Recipe and artifacts
+
+- Checked the run ID and settings against the 40k checkpoint. Each update processed 120 × 2,048 positions, micro-batch 10. TST used bags of six for 12,201 updates, followed by 28,469 ordinary updates. Total consumption was 24,999,849,000 raw IDs including the target shift, for 9,995,059,200 model positions.
+- Muon LR 0.01 and decay 0.005, AdamW LR 0.001 and tied embedding decay 0.1, global clip 1.0, 1,000 warmup and 8,134 cooldown updates. The revised model used MLA QK RMSNorm, MLA output and FFN down biases, packed document isolation and fused z-loss with coefficient 1e-4.
+- Local files under `v4/runs/25B/` include numbered checkpoints through 40k, `_tst.pt` at 12,201, `_stable.pt` at 32,536, the completed rolling save and `Mini-K3_25B_s6_r030_final.pt`. Loaded the weights-only file on CPU. All 383 entries were finite and the keys matched the 40k model. Counting the tied embedding once gives 158,678,390 parameters.
+- Mean time between training history rows was 7.37 s/update during TST and about 7.24–7.25 s/update during ordinary training. The combined mean of 7.28 s/update gives about 33,750 model positions/s. This estimate excludes startup, scheduled evaluation intervals and the two phase milestones. The elapsed runtime includes overhead.
+
+### Fixed validation loss in nats per token
+
+The trainer evaluates 240 ordinary windows per source (1,474,560 prediction positions total), with document masking and z-loss subtracted. The mix uses 70/15/15 weights. TST training loss and ordinary validation measure different objectives until the switch.
+
+| Completed updates | FineWeb-Edu | Cosmopedia-v2 | Stack-Edu Python | Mix |
+| ---: | ---: | ---: | ---: | ---: |
+| 10,000 | 6.80073 | 6.99701 | 4.20259 | 6.44045 |
+| 11,000 | 6.44897 | 6.74329 | 3.99317 | 6.12475 |
+| 12,000 | 6.73021 | 7.01977 | 4.35373 | 6.41717 |
+| 12,500 | 3.26701 | 2.35971 | 1.59659 | 2.88035 |
+| 15,000 | 3.05083 | 2.13918 | 1.45773 | 2.67511 |
+| 20,000 | 2.97714 | 2.05054 | 1.40217 | 2.60191 |
+| 30,000 | 2.92023 | 1.97565 | 1.36214 | 2.54483 |
+| 32,500 | 2.91430 | 1.96682 | 1.35521 | 2.53831 |
+| 35,000 | 2.83061 | 1.86613 | 1.29518 | 2.45563 |
+| 40,000 | 2.75830 | 1.77455 | 1.24364 | 2.38354 |
+| 40,670 | 2.75504 | 1.77050 | 1.24129 | **2.38030** |
+
+### Stability and interpretation
+
+- Over the same zero-based steps 10,630–10,709 and 10,830–10,909, mean training prediction loss moved from 5.3381 to 5.3456 versus 5.4630 to 5.5776 in run 1. Mean pre-clip norms were 0.172 and 0.176 versus 1.089 and 1.149. The last 100 TST updates averaged 5.3195. The sustained training jump did not recur. W&B did not record held-out bag loss for a direct replication of the run 1 diagnostic.
+- All 584 TST gradient norms above 1 occurred by step 675. The first ordinary step peaked at 7.89. The first eight ordinary steps exceeded 1, then only step 19,163 did. The last 100 updates averaged 2.3268 prediction loss, 0.00130 z-loss and 0.152 pre-clip norm.
+- Ordinary validation adapted quickly after the switch, reaching 2.88035 after 299 ordinary updates. The mix improved by 0.1580 from the last pre-cooldown evaluation to completion, including 0.00324 over the last 670 updates. Final weighted perplexity was 10.81. There is no late increase in these validation losses.
+- **Assessment.** Use the final weights as the base-model reference for generation and SFT evaluation. Multiple changes landed together. This run cannot identify the fix for run 1 or quantify TST's advantage over ordinary training. A fair comparison would keep the model, document masks, validation split and cooldown consistent and account for both elapsed time and model positions.
+
+## 2026-12-21 — Final base-model benchmarks and validation bits per byte
+
+**Recorded scores.** Codex read [results_final.json](v4/tests/pretrain/results_final.json) for the completed D150_C model. The [benchmark wrapper](v4/tests/pretrain/benchmark.py) scores continuations with `lm-eval`. Values below are percentages ± one reported standard error in percentage points across 22,581 examples in seven tasks. The JSON contains task summaries only. It omits checkpoint identity and invocation flags, so the final label follows Gavin's identification of the file. The script defaults to the 20k checkpoint unless `--ckpt` is supplied.
+
+| Task | Examples | Accuracy | Length-normalized accuracy |
+| --- | ---: | ---: | ---: |
+| HellaSwag | 10,042 | 33.35 ± 0.47 | 38.75 ± 0.49 |
+| ARC-Easy | 2,376 | 56.94 ± 1.02 | 50.13 ± 1.03 |
+| ARC-Challenge | 1,172 | 23.38 ± 1.24 | 27.73 ± 1.31 |
+| SciQ | 1,000 | 84.30 ± 1.15 | 74.10 ± 1.39 |
+| PIQA | 1,838 | 66.49 ± 1.10 | 66.38 ± 1.10 |
+| LAMBADA (OpenAI) | 5,153 | 35.13 ± 0.67 | — |
+| Arithmark-3.0 | 1,000 | 36.60 ± 1.52 | 36.90 ± 1.53 |
+
+LAMBADA last-word perplexity was 32.66 ± 1.27, down from 75.26 at 15k. The [local Arithmark task](v4/tests/pretrain/tasks/arithmark3.yaml) uses the dataset's `train` split for multiple-choice evaluation. These are likelihood-based base-model scores. No instruction-following or contamination assessment is implied.
+
+**Checkpoint comparison.** Raw accuracy rose on all seven tasks between 15k and the final checkpoint. The largest gain was LAMBADA (+8.09 percentage points). HellaSwag normalized accuracy gained 5.54 points. Progress was uneven. ARC-Challenge normalized accuracy was 28.33% at 30k and 27.73% at completion. From 40k to final, every raw accuracy moved by at most 0.60 points. The aggregate files do not contain per-example predictions for paired significance tests.
+
+**Calculated by Codex from run `k5k2mbe3`.** BPB is a separate calculation using the final ordinary validation losses at 40,670, excluding z-loss. Reconstructed the trainer's EOT cuts and 240 × 2,049 windows per source. Counted bytes for the 491,520 shifted targets per source, excluding the first input of each row. Each symbol of a regular 32K ByteLevel BPE piece represents one byte. This counts partial UTF-8 sequences directly without adding replacement characters. EOT was the only special target observed. Its loss counts and its text length is zero.
+
+| Source | EOT targets | Target bytes | Nats/token | Bits/byte |
+| --- | ---: | ---: | ---: | ---: |
+| FineWeb-Edu | 441 | 2,204,596 | 2.755039 | 0.886165 |
+| Cosmopedia-v2 | 672 | 2,523,001 | 1.770501 | 0.497616 |
+| Stack-Edu Python | 601 | 1,566,120 | 1.241292 | 0.562037 |
+
+For each source, total bits = mean loss × 491,520 / ln(2). Weighting both bits and bytes by the training token mix gives 1,687,900.07 / 2,156,585.35 = **0.782673 BPB**. This accounts for different average token lengths across sources. The earlier pilot estimates used training characters per token.
