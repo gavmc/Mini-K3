@@ -96,14 +96,36 @@ class TrainConfig(BaseModel):
 
 
 class SFT(BaseModel):
-    # source, subset, split, streaming?, tokens 
-    sources: list[tuple[str,str|None,str,bool,int]] = {
-        ("HuggingFaceTB/smol-smoltalk", None, "train", False, 460_000),
-        ("HuggingFaceTB/smoltalk2", "SFT", "smoltalk_systemchats_Qwen3_32B_think", False, 28_000),
-        ("HuggingFaceTB/smoltalk2", "SFT", "smoltalk_everyday_convs_reasoning_Qwen3_32B_think", False, 28_000),
-        ("SmallDoge/SmallThoughts", None, "train", False, 35_000),
-        ("project-numina/NuminaMath-TIR", None, "train", False, 35_000),
-        ("nvidia/OpenMathInstruct-1", None, "train", False, 25_000),
-    }
+    # source, subset, split, target examples 
+    sources: list[tuple[str, str | None, str | None, int]] = [
+        ("HuggingFaceTB/smol-smoltalk", None, "train", 250_000),
+        ("HuggingFaceTB/smoltalk2", "SFT", "smoltalk_systemchats_Qwen3_32B_think", 25_000),
+        ("HuggingFaceTB/smoltalk2", "SFT", "smoltalk_everyday_convs_reasoning_Qwen3_32B_think", 1_952),
+        ("slmconsortium/OpenThink", "hybrid", "train", 43_085),
+        ("SmallDoge/SmallThoughts", None, "train", 25_000),
+        ("project-numina/NuminaMath-TIR", None, "train", 10_000),
+        ("nvidia/OpenMathInstruct-1", None, "train", 12_000),
+        ("HuggingFaceTB/smoltalk", "smol-rewrite", "train", 20_000),
+        ("HuggingFaceTB/smoltalk", "smol-summarize", "train", 15_000),
+    ]
+
+    data_dir: Path = Path("data/sft")
+
+
+class Response(BaseModel):
+    thinking: str | None
+    content: str
+
+class Message(BaseModel):
+    query: str
+    response: Response
+
+class Chat(BaseModel):
+    system: str | None
+    messages: list[Message]
+
+
+
+
 
     

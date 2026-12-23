@@ -808,3 +808,58 @@ Outputs saved under `v4/tests/pretrain/refs/`: `results_gpt2.json`, `results_smo
 - **Final Mini-K3 vs. SmolLM-135M (600B) and SmolLM2-135M (2T):** ahead of SmolLM-135M on SciQ `acc` (84.30 vs. 83.40, matching SmolLM2-135M's 84.20), matched SmolLM-135M's LAMBADA perplexity (32.66 vs. 32.36), within roughly one standard error on ARC-Challenge and ArithMark-3, and behind SmolLM-135M by 1.68 pts on PIQA, 3.88 pts on HellaSwag, and 4.63 pts on ARC-Easy.
 - **Final Mini-K3 vs. Olmicro-275M final (623B):** essentially tied on PIQA (66.49 vs. 66.65) and within 3.0 pts on HellaSwag and ARC-Challenge; Olmicro pulled sharply ahead on SciQ (91.40%) and ArithMark-3 (61.40%, +24.8 pts over its 21B checkpoint), consistent with Dolmino mid-training.
 - Reference-model validation BPB on Mini-K3's 25B validation windows remains undone.
+
+## 2026-12-21 — SFT source update
+
+Gavin replaced NuminaMath-TIR with [OpenThink](https://huggingface.co/datasets/slmconsortium/OpenThink). Selected its default subset and train split. `SFT.sources` now stores only the dataset, subset and split in an ordered list.
+
+## 2026-12-21 — Gavin's confirmed SFT mixture
+
+Gavin clarified that the current plan includes both OpenThink hybrid and NuminaMath-TIR. The example targets in `SFT.sources` sum to 437,101. Custom sources have no assigned paths or splits. Availability after filtering and deduplication remains unverified.
+
+| Source | Target examples | Purpose |
+| --- | ---: | --- |
+| smol-smoltalk | 250,000 | General assistant backbone |
+| SmolTalk2 system reasoning | 25,000 | Instruction reasoning |
+| SmolTalk2 everyday reasoning | 2,000 | Conversation |
+| OpenThink hybrid | 43,101 | General reasoning |
+| SmallThoughts | 25,000 | STEM reasoning |
+| NuminaMath-TIR | 10,000 | Advanced math |
+| OpenMathInstruct-1 | 12,000 | Math |
+| Smol-Rewrite | 20,000 | Editing |
+| Smol-Summarize | 15,000 | Summarization |
+| Custom extraction | 20,000 | Information extraction |
+| Custom constraints | 15,000 | Instruction following |
+| **Total** | **437,101** | |
+
+## 2026-12-22 — SFT source paths
+
+Set explicit source names and output filenames in both loaders in `v4/prep/sft.py`. SmolTalk2 selects only the system reasoning Parquet shards. The mixture targets are unchanged.
+
+## 2026-12-22 — SFT loaders
+
+Added the remaining seven public loaders and two local JSON/JSONL loaders in `v4/prep/sft.py`. Shared message parsing preserves system prompts and multi-turn conversations. OpenThink hybrid uses the final answer line separately from the preceding trace. SmallThoughts uses its own thought and solution delimiters. OpenMathInstruct keeps the first correct nonempty solution per stripped question. NuminaMath and OpenMath solutions stay in the visible answer.
+
+Codex tested all nine public conversions with Hugging Face first-row samples substituted for full downloads, wrote temporary Parquet files and validated the results as Chat objects. Both custom loaders wrote temporary Parquet from a local JSONL fixture. Injected duplicate and incorrect OpenMath rows were excluded. No full source exports were run. All 460,341 system fields in the existing Smol-Smoltalk export were null, while 9 of 49 sampled source rows had system prompts. Regenerate that file before training.
+
+## 2026-12-22 — SFT tokenizer entry point
+
+The tokenizer now passes all nine public Parquet names to `tokenize_sft` in config order. Verified the list against local files without rerunning tokenization.
+
+## 2026-12-22 — Full SFT tokenization audit
+
+Gavin regenerated Smol-Smoltalk and tokenized all nine public datasets. Codex re-encoded all 864,304 Parquet conversations using the 32K tokenizer and compared every retained input against disk. The 2,048-token cutoff excluded 12,130. All 852,174 retained rows matched, including per-source offsets. Verified input ranges, EOT boundaries, target equality at supervised positions and the 65535 mask elsewhere. The 1,410,799 assistant spans include the closing message token and exclude headers. Total input IDs were 661,378,272 with 474,223,994 supervised targets before shifting.
+
+| Source | Retained | CJK flagged | Unique after screen within source | Shared with Smol-Smoltalk after screen |
+| --- | ---: | ---: | ---: | ---: |
+| Smol-Smoltalk | 454,320 | 405 | 453,796 | — |
+| SmolTalk2 system | 25,837 | 353 | 25,484 | 0 |
+| SmolTalk2 everyday | 1,965 | 13 | 1,952 | 0 |
+| OpenThink hybrid | 43,101 | 15 | 43,086 | 0 |
+| SmallThoughts | 95,914 | 156 | 95,758 | 0 |
+| NuminaMath-TIR | 70,501 | 58 | 70,443 | 0 |
+| OpenMathInstruct-1 | 12,511 | 0 | 12,511 | 0 |
+| Smol-Rewrite | 53,342 | 98 | 53,244 | 25,276 |
+| Smol-Summarize | 94,683 | 32 | 94,650 | 17,927 |
+
+Screened whole formatted conversations for kana, Han and Hangul syllable ranges, including U+20000–2FA1F. Exact duplicates use full conversation hashes. Before screening, Smol-Smoltalk overlaps 25,318 rewrite and 17,935 summary conversations. Zero-based tokenized row 24,149 in SmolTalk2 system (Parquet 25,583) contains a second think block in the answer. OpenThink row 24,628 has an extra closing think tag in its reasoning. Both passed the character screen. Excluding these rows and screened examples leaves everyday 48 short and OpenThink 16 short of their respective targets without replacement. No data or mixture changes made.

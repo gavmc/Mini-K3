@@ -119,10 +119,10 @@ class MiniK3(nn.Module):
             z_t = torch.einsum("nd,nsd->ns", h.float(), w_rows.float())
 
             if cu_seqlens is not None:
-                # As a target, the same bag ends at its first EOT. The first slot is always valid.
                 first_eot = torch.where(t == EOT_ID, positions, t.shape[-1]).amin(dim=-1, keepdim=True)
                 target_mask = positions <= first_eot
                 mean_z = (z_t * target_mask).sum(dim=-1) / target_mask.sum(dim=-1)
+                
             else:
                 mean_z = z_t.mean(dim=-1)
 
