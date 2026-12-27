@@ -1,0 +1,72 @@
+{
+  "hellaswag": {
+    "name": "hellaswag",
+    "alias": "hellaswag",
+    "sample_len": 10042,
+    "acc,none": 0.33419637522405893,
+    "acc_stderr,none": 0.004707447244200669,
+    "acc_norm,none": 0.3820952001593308,
+    "acc_norm_stderr,none": 0.004849065962692193
+  },
+  "arc_easy": {
+    "name": "arc_easy",
+    "alias": "arc_easy",
+    "sample_len": 2376,
+    "acc,none": 0.555976430976431,
+    "acc_stderr,none": 0.010195285580784067,
+    "acc_norm,none": 0.5029461279461279,
+    "acc_norm_stderr,none": 0.010259605416237738
+  },
+  "arc_challenge": {
+    "name": "arc_challenge",
+    "alias": "arc_challenge",
+    "sample_len": 1172,
+    "acc,none": 0.2568259385665529,
+    "acc_stderr,none": 0.012766923794116735,
+    "acc_norm,none": 0.28071672354948807,
+    "acc_norm_stderr,none": 0.013131238126975468
+  },
+  "sciq": {
+    "name": "sciq",
+    "alias": "sciq",
+    "sample_len": 1000,
+    "acc,none": 0.814,
+    "acc_stderr,none": 0.012310790208412926,
+    "acc_norm,none": 0.742,
+    "acc_norm_stderr,none": 0.013842963108656601
+  },
+  "piqa": {
+    "name": "piqa",
+    "alias": "piqa",
+    "sample_len": 1838,
+    "acc,none": 0.6479869423286181,
+    "acc_stderr,none": 0.011143148953065991,
+    "acc_norm,none": 0.6599564744287268,
+    "acc_norm_stderr,none": 0.011052749414423359
+  },
+  "lambada_openai": {
+    "name": "lambada_openai",
+    "alias": "lambada_openai",
+    "sample_len": 5153,
+    "perplexity,none": 42.13221200300246,
+    "perplexity_stderr,none": 1.8103987140193452,
+    "acc,none": 0.3223365030079565,
+    "acc_stderr,none": 0.006511392337291571
+  },
+  "arithmark3": {
+    "name": "arithmark3",
+    "alias": "arithmark3",
+    "sample_len": 1000,
+    "acc,none": 0.37,
+    "acc_stderr,none": 0.015275252316519466,
+    "acc_norm,none": 0.369,
+    "acc_norm_stderr,none": 0.015266698139154782
+  },
+  "boolq": {
+    "name": "boolq",
+    "alias": "boolq",
+    "sample_len": 3270,
+    "acc,none": 0.6198776758409786,
+    "acc_stderr,none": 0.008489990918989063
+  }
+}

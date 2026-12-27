@@ -1,0 +1,28 @@
+{
+  "model": "runs\\sft\\Mini-K3_sft_final.pt",
+  "think": "auto",
+  "apply_chat_template": true,
+  "max_gen_toks": 1280,
+  "limit": null,
+  "gen_stats": {
+    "eos": 304,
+    "until": 0,
+    "length": 237,
+    "unclosed_think": 0
+  },
+  "results": {
+    "ifeval": {
+      "name": "ifeval",
+      "alias": "ifeval",
+      "sample_len": 541,
+      "prompt_level_strict_acc,none": 0.16635859519408502,
+      "prompt_level_strict_acc_stderr,none": 0.016025639930548306,
+      "inst_level_strict_acc,none": 0.29136690647482016,
+      "inst_level_strict_acc_stderr,none": "N/A",
+      "prompt_level_loose_acc,none": 0.18299445471349354,
+      "prompt_level_loose_acc_stderr,none": 0.016639282183680784,
+      "inst_level_loose_acc,none": 0.30815347721822545,
+      "inst_level_loose_acc_stderr,none": "N/A"
+    }
+  }
+}
