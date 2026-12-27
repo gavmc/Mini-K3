@@ -121,7 +121,7 @@ class SFTConfig(BaseModel):
     micro_batch: int = 8
 
     warmup_frac: float = 0.05
-    cooldown_frac: float = 0.2
+    cooldown_frac: float = 0.35
 
     optim: OptimConfig = OptimConfig(
         muon_lr=0.001,

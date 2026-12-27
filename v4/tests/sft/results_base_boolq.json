@@ -1,0 +1,9 @@
+{
+  "boolq": {
+    "name": "boolq",
+    "alias": "boolq",
+    "sample_len": 3270,
+    "acc,none": 0.6217125382262997,
+    "acc_stderr,none": 0.008482001133931097
+  }
+}
