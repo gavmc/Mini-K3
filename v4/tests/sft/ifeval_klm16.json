@@ -1,0 +1,28 @@
+{
+  "model": "MinimaLabs/KLM-1.6-Chat",
+  "think": null,
+  "apply_chat_template": true,
+  "max_gen_toks": 1280,
+  "limit": null,
+  "gen_stats": {
+    "eos": 406,
+    "until": 0,
+    "length": 135,
+    "unclosed_think": 46
+  },
+  "results": {
+    "ifeval": {
+      "name": "ifeval",
+      "alias": "ifeval",
+      "sample_len": 541,
+      "prompt_level_strict_acc,none": 0.589648798521257,
+      "prompt_level_strict_acc_stderr,none": 0.021167895542791835,
+      "inst_level_strict_acc,none": 0.6486810551558753,
+      "inst_level_strict_acc_stderr,none": "N/A",
+      "prompt_level_loose_acc,none": 0.6229205175600739,
+      "prompt_level_loose_acc_stderr,none": 0.020856233918528456,
+      "inst_level_loose_acc,none": 0.6726618705035972,
+      "inst_level_loose_acc_stderr,none": "N/A"
+    }
+  }
+}

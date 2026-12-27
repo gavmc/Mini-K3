@@ -19,13 +19,13 @@ DEFAULT_TASKS = ["ifeval"]
 PAD_ID = 2
 
 
-def strip_thinking(text, think_open="<think>", think_close="</think>"):
+def strip_thinking(text, think_open="<think>", think_close="</think>", starts_in_think=False):
     if think_close in text:
         visible = text.split(think_close, 1)[1]
         if visible.startswith("\n"):
             visible = visible[1:]
         return visible, False
-    if think_open in text:
+    if starts_in_think or think_open in text:
         return "", True
     return text, False
 
@@ -317,6 +317,15 @@ class HFChatLM(TemplateLM):
             trust_remote_code=trust_remote_code,
         ).to(self._device).eval()
 
+        gen_eos = getattr(self.model.generation_config, "eos_token_id", None)
+        self.eos_token_id = gen_eos if gen_eos is not None else self.tokenizer.eos_token_id
+        if isinstance(self.eos_token_id, (list, tuple, set)):
+            self.eos_set = set(self.eos_token_id)
+        elif self.eos_token_id is not None:
+            self.eos_set = {self.eos_token_id}
+        else:
+            self.eos_set = set()
+
         self.gen_stats = {"eos": 0, "until": 0, "length": 0, "unclosed_think": 0}
 
     @property
@@ -418,9 +427,43 @@ class HFChatLM(TemplateLM):
             groups.setdefault(key, []).append((idx, ids, req.args))
 
         pad_id = self.tokenizer.pad_token_id
+        use_fast = hasattr(self.model, "fast_generate") and self._device.type == "cuda"
         pbar = tqdm(total=len(requests), desc="Generating", disable=disable_tqdm)
 
         for (until, max_new, temp, top_p), items in groups.items():
+            if use_fast:
+                id_lists = [item[1] for item in items]
+                out_lists = self.model.fast_generate(
+                    id_lists,
+                    max_new_tokens=max_new,
+                    temperature=temp,
+                    top_p=top_p,
+                    stop_ids=tuple(self.eos_set) if self.eos_set else None,
+                    slots=min(self.batch_size, len(id_lists)),
+                )
+                for (idx, _, raw_args), tok_list in zip(items, out_lists):
+                    ctx = raw_args[0]
+                    hit_eos = any(t in self.eos_set for t in tok_list)
+                    raw = self.tokenizer.decode(tok_list, skip_special_tokens=False)
+                    visible, in_think = strip_thinking(raw, starts_in_think=ctx.rstrip().endswith("<think>"))
+                    if in_think:
+                        self.gen_stats["unclosed_think"] += 1
+                    for sp in self.tokenizer.all_special_tokens:
+                        if sp:
+                            visible = visible.replace(sp, "")
+                    visible = visible.lstrip("\n") if raw.lstrip().startswith("</think>") or "</think>" in raw else visible
+                    visible, hit = truncate_at_until(visible, until)
+                    if hit:
+                        self.gen_stats["until"] += 1
+                    elif hit_eos:
+                        self.gen_stats["eos"] += 1
+                    else:
+                        self.gen_stats["length"] += 1
+                    results[idx] = visible
+                    self.cache_hook.add_partial("generate_until", raw_args, visible)
+                pbar.update(len(items))
+                continue
+
             items.sort(key=lambda item: len(item[1]), reverse=True)
 
             for start in range(0, len(items), self.batch_size):
@@ -441,7 +484,7 @@ class HFChatLM(TemplateLM):
                     "max_new_tokens": max_new,
                     "do_sample": temp > 0.0,
                     "pad_token_id": pad_id,
-                    "eos_token_id": self.tokenizer.eos_token_id,
+                    "eos_token_id": self.eos_token_id,
                 }
                 if temp > 0.0:
                     gen_cfg["temperature"] = temp
@@ -450,15 +493,13 @@ class HFChatLM(TemplateLM):
                 with torch.inference_mode():
                     out_ids = self.model.generate(input_ids=x, attention_mask=attn, **gen_cfg)
 
-                eos_id = self.tokenizer.eos_token_id
-                eos_set = set(eos_id) if isinstance(eos_id, (list, tuple, set)) else ({eos_id} if eos_id is not None else set())
-
                 for row, (idx, _, raw_args) in enumerate(chunk):
+                    ctx = raw_args[0]
                     gen_toks = out_ids[row, max_t:]
                     tok_list = gen_toks.tolist()
-                    hit_eos = any(t in eos_set for t in tok_list)
+                    hit_eos = any(t in self.eos_set for t in tok_list)
                     raw = self.tokenizer.decode(gen_toks, skip_special_tokens=False)
-                    visible, in_think = strip_thinking(raw)
+                    visible, in_think = strip_thinking(raw, starts_in_think=ctx.rstrip().endswith("<think>"))
                     if in_think:
                         self.gen_stats["unclosed_think"] += 1
                     for sp in self.tokenizer.all_special_tokens:
