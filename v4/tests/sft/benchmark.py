@@ -450,8 +450,13 @@ class HFChatLM(TemplateLM):
                 with torch.inference_mode():
                     out_ids = self.model.generate(input_ids=x, attention_mask=attn, **gen_cfg)
 
+                eos_id = self.tokenizer.eos_token_id
+                eos_set = set(eos_id) if isinstance(eos_id, (list, tuple, set)) else ({eos_id} if eos_id is not None else set())
+
                 for row, (idx, _, raw_args) in enumerate(chunk):
                     gen_toks = out_ids[row, max_t:]
+                    tok_list = gen_toks.tolist()
+                    hit_eos = any(t in eos_set for t in tok_list)
                     raw = self.tokenizer.decode(gen_toks, skip_special_tokens=False)
                     visible, in_think = strip_thinking(raw)
                     if in_think:
@@ -462,10 +467,10 @@ class HFChatLM(TemplateLM):
                     visible, hit = truncate_at_until(visible, until)
                     if hit:
                         self.gen_stats["until"] += 1
-                    elif len(gen_toks) >= max_new:
-                        self.gen_stats["length"] += 1
-                    else:
+                    elif hit_eos:
                         self.gen_stats["eos"] += 1
+                    else:
+                        self.gen_stats["length"] += 1
 
                     results[idx] = visible
                     self.cache_hook.add_partial("generate_until", raw_args, visible)

@@ -1,0 +1,28 @@
+{
+  "model": "HuggingFaceTB/SmolLM2-135M-Instruct",
+  "think": null,
+  "apply_chat_template": true,
+  "max_gen_toks": 1280,
+  "limit": null,
+  "gen_stats": {
+    "eos": 0,
+    "until": 0,
+    "length": 541,
+    "unclosed_think": 0
+  },
+  "results": {
+    "ifeval": {
+      "name": "ifeval",
+      "alias": "ifeval",
+      "sample_len": 541,
+      "prompt_level_strict_acc,none": 0.2365988909426987,
+      "prompt_level_strict_acc_stderr,none": 0.018288827582625598,
+      "inst_level_strict_acc,none": 0.3657074340527578,
+      "inst_level_strict_acc_stderr,none": "N/A",
+      "prompt_level_loose_acc,none": 0.2476894639556377,
+      "prompt_level_loose_acc_stderr,none": 0.0185761392851853,
+      "inst_level_loose_acc,none": 0.38848920863309355,
+      "inst_level_loose_acc_stderr,none": "N/A"
+    }
+  }
+}
