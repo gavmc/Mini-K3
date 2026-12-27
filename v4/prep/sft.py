@@ -4,7 +4,7 @@ from config import SFT, Response, Message, Chat
 from pydantic import TypeAdapter
 
 
-sft_cfg = SFT()
+sft_cfg = SFTConfig()
 
 features = Features({
     "system": Value("string"),

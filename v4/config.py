@@ -95,21 +95,46 @@ class TrainConfig(BaseModel):
         return round(self.cooldown_frac * self.num_updates)
 
 
-class SFT(BaseModel):
-    # source, subset, split, target examples 
-    sources: list[tuple[str, str | None, str | None, int]] = [
-        ("HuggingFaceTB/smol-smoltalk", None, "train", 250_000),
-        ("HuggingFaceTB/smoltalk2", "SFT", "smoltalk_systemchats_Qwen3_32B_think", 25_000),
-        ("HuggingFaceTB/smoltalk2", "SFT", "smoltalk_everyday_convs_reasoning_Qwen3_32B_think", 1_952),
-        ("slmconsortium/OpenThink", "hybrid", "train", 43_085),
-        ("SmallDoge/SmallThoughts", None, "train", 25_000),
-        ("project-numina/NuminaMath-TIR", None, "train", 10_000),
-        ("nvidia/OpenMathInstruct-1", None, "train", 12_000),
-        ("HuggingFaceTB/smoltalk", "smol-rewrite", "train", 20_000),
-        ("HuggingFaceTB/smoltalk", "smol-summarize", "train", 15_000),
-    ]
+class SFTConfig(BaseModel):
+    model_name: str = "Mini-K3_sft"
+    seed: int = 0
 
-    data_dir: Path = Path("data/sft")
+    pretrained: Path = Path("runs/25B/Mini-K3_25B_s6_r030_final.pt")
+    data_dir: Path = Path("data/tokenized/sft")
+    save_path: Path = Path("runs/sft")
+
+    sources: dict[str, int] = {
+        "smol-smoltalk-train": 250_000,
+        "smoltalk2-SFT-smoltalk_systemchats_Qwen3_32B_think": 25_000,
+        "smoltalk2-SFT-smoltalk_everyday_convs_reasoning_Qwen3_32B_think": 1_952,
+        "OpenThink-hybrid-train": 43_085,
+        "SmallThoughts-train": 25_000,
+        "NuminaMath-TIR-train": 10_000,
+        "OpenMathInstruct-1-train": 12_000,
+        "smoltalk-smol-rewrite-train": 20_000,
+        "smoltalk-smol-summarize-train": 15_000,
+    }
+
+    epochs: int = 1
+    seq_len: int = 2048
+    seqs_per_update: int = 32
+    micro_batch: int = 8
+
+    warmup_frac: float = 0.05
+    cooldown_frac: float = 0.2
+
+    optim: OptimConfig = OptimConfig(
+        muon_lr=0.001,
+        adam_lr=0.0001,
+    )
+
+    val_frac: float = 0.01
+    eval_every: int = 100
+    checkpoint_every: int = 500
+    latest_every: int = 100
+
+    log: bool = True
+    profile: bool = False
 
 
 class Response(BaseModel):
