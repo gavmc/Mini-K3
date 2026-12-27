@@ -136,6 +136,30 @@ class SFTConfig(BaseModel):
     log: bool = True
     profile: bool = False
 
+    @property
+    def num_micro(self) -> int:
+        return self.seqs_per_update // self.micro_batch
+
+
+    def prob_dist(self, used) -> dict[str, float]:
+        prob = {}
+        num = 0
+        for k in self.sources.keys():
+            num += max(0, self.sources[k] - used[k])
+        for k in self.sources.keys():
+            prob[k] = max(0, self.sources[k] - used[k]) / num
+
+        return prob
+
+    @property
+    def val_offsets(self):
+        offsets = {}
+        for k in self.sources.keys():
+            offsets[k] = round(self.val_frac * self.sources[k])
+
+        return offsets
+        
+
 
 class Response(BaseModel):
     thinking: str | None

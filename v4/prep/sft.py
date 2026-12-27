@@ -1,6 +1,6 @@
 from datasets import Dataset, load_dataset, Features, Value, List
 from tqdm import tqdm
-from config import SFT, Response, Message, Chat
+from config import SFTConfig, Response, Message, Chat
 from pydantic import TypeAdapter
 
 
