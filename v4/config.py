@@ -96,29 +96,41 @@ class TrainConfig(BaseModel):
 
 
 class SFTConfig(BaseModel):
-    model_name: str = "Mini-K3_sft"
+    model_name: str = "Mini-K3_general_sft"
     seed: int = 0
 
     pretrained: Path = Path("runs/25B/Mini-K3_25B_s6_r030_final.pt")
-    data_dir: Path = Path("data/tokenized/sft")
-    save_path: Path = Path("runs/sft")
+    data_dir: Path = Path("data/general_sft/prepared")
+    save_path: Path = Path("runs/general_sft")
 
     sources: dict[str, int] = {
-        "smol-smoltalk-train": 250_000,
-        "smoltalk2-SFT-smoltalk_systemchats_Qwen3_32B_think": 25_000,
-        "smoltalk2-SFT-smoltalk_everyday_convs_reasoning_Qwen3_32B_think": 1_952,
-        "OpenThink-hybrid-train": 43_085,
-        "SmallThoughts-train": 25_000,
-        "NuminaMath-TIR-train": 10_000,
-        "OpenMathInstruct-1-train": 12_000,
-        "smoltalk-smol-rewrite-train": 20_000,
-        "smoltalk-smol-summarize-train": 15_000,
+        "openthink": 43_085,
+        "hermes": 275_925,
+        "ultrachat": 108_640,
+        "st2-everyday": 2_004,
+        "st2-explore": 29_948,
+        "mixed-rewrite": 53_161,
+        "mixed-summarize": 94_364,
+        "st2-systemchats": 29_158,
+        "st2-table_gpt": 11_335,
+        "st2-tulu": 29_625,
+        "st2-multi_turn": 4_378,
+        "st2-smol_magpie": 52_603,
+        "smol-short": 184_080,
+        "math": 80_686,
+        "python": 123_537,
+        "ultra-IF": 92_502,
+        "ultra-Knowledge": 111_461,
+        "ultra-Code": 76_982,
+        "ultra-Math": 15_211,
+        "nemo-if": 141_973,
+        "nemo-chat": 50_498,
     }
 
     epochs: int = 1
     seq_len: int = 2048
-    seqs_per_update: int = 32
-    micro_batch: int = 8
+    seqs_per_update: int = 30
+    micro_batch: int = 10
 
     warmup_frac: float = 0.05
     cooldown_frac: float = 0.35

@@ -874,3 +874,74 @@ Screened whole formatted conversations for kana, Han and Hangul syllable ranges,
   - `batch_loss`, `evaluate`, and `train_update`: applies `document_boundaries` / `document_mask` on packed rows (each conversation starts with `<|endoftext|>`), weights each micro-batch loss and z-loss by `micro_tokens / batch_tokens` (supervised `!= -100` tokens), and pads short validation chunks up to `micro_batch` with `PAD_ID` / `-100` to avoid compile recompiles across sources.
   - `train`, `atomic_save`, `save_checkpoint`, and `load_checkpoint`: loads pretrained weights (supporting both weights-only `_final.pt` and checkpoints with a `"model"` key) before `model.compile(mode="max-autotune-no-cudagraphs")` when not resuming from `_latest.pt`; saves `_stable.pt`, numbered checkpoints, `_latest.pt`, and weights-only `_final.pt`; raises on non-finite gradient norm before logging or saving.
 - **Verified on laptop CUDA (synthetic data + non-Triton stand-in model):** temporary `.bin` / `-tgt.bin` / `metadata.json` test passed split disjointness, target caps, packing bounds (`<= seq_len + 1`), shift/mask/padding checks, padded vs. unpadded `evaluate` agreement (`< 1e-4`), micro-batch token-weighted accumulation vs. full batch (`loss_diff = 3.81e-6`), and exact resume from update 2 against an uninterrupted 4-update run (`max_resume_diff = 0.0`). Compiled FLA `MiniK3` on the real desktop SFT data, decoded Gate 8 spot-checks, and live W&B logging remain to be run on the 3090.
+
+
+## 2026-12-27 — SFT v1 completion, chat driver, generative `ifeval` harness, and cross-model comparisons
+
+### SFT v1 training run (`mdsi92g1`)
+
+**Measured from local W&B config/summary (`v4/wandb/run-20261226_221133-mdsi92g1/`).** Compiled D150_C (`158,678,390` params, commit `04c423d`) initialized from `runs/25B/Mini-K3_25B_s6_r030_final.pt` trained on the desktop RTX 3090 in 4 h 32 min (`16,320 s`), completing `6,102` updates (`195,269` packed train rows, `225,917,518` supervised tokens) with `seqs_per_update=32`, `micro_batch=8`, fresh `CustomMuon` (LR `0.001`, WD `0.005`) + `AdamW` (LR `0.0001`, tied-embedding WD `0.1`), `warmup=305` (5%), and `cooldown=2,136` (`cooldown_frac=0.35`). Checkpoints `500`–`6000`, `_stable.pt`, `_latest.pt`, and weights-only `Mini-K3_sft_final.pt` are in `v4/runs/sft/`.
+
+- Final training metrics: `loss = 1.0787`, `z_loss = 0.00355`, `total_loss = 1.0822`, `grad_norm = 0.3228`.
+- Final validation losses (`val_loss/mix = 1.0874`): `NuminaMath-TIR` `0.6822`, `smol-rewrite` `0.6951`, `OpenMathInstruct-1` `0.7475`, `SmallThoughts` `0.8776`, `OpenThink-hybrid` `1.0470`, `smol-smoltalk` `1.1356`, `smol-summarize` `1.1946`, `smoltalk2-everyday` `1.3751`, `smoltalk2-systemchats` `1.4361`.
+
+### Interactive chat (`v4/chat.py`) and generative benchmark harness (`v4/tests/sft/benchmark.py`)
+
+- Added `v4/chat.py`: matches `tokenize_sft` formatting, uses `MiniK3` cached prefill (`chunk_kda`) + single-token decode (`fused_recurrent_kda`) in BF16 autocast with UTF-8-safe streaming, `--think auto|on|off` (banning `</think>` at step 0 for `on`), `--prompt` one-shot mode, and live REPL commands (`/reset`, `/undo`, `/retry`, `/system`, `/think`, `/temp`, `/top_p`, `/top_k`, `/rep`, `/max_tokens`, `/prompt`). Eager decode ran at ~20–28 tok/s on the 3090.
+- Added `v4/tests/sft/benchmark.py` and installed `langdetect` and `immutabledict` into `v4/.venv` for `ifeval`.
+  - `MiniK3ChatLM` implements exact batched generation without modifying `model.py`/`layers.py`: individual `B=1` prefill per prompt (no pad contamination in `ShortConvolution`/`chunk_kda`), collated KDA + right-padded MLA caches, and batched `T=1` decode with an explicit boolean `attn_mask` masking only prefill pad slots. Verified exact string agreement (`[True, True, True, True]`) on `B=4` mixed-length prompts (`[12, 16, 25, 38]`) against `B=1`.
+  - `HFChatLM` evaluates HuggingFace instruct/thinking models in the same `lm-eval` harness without `accelerate`, respects `generation_config.eos_token_id`, strips `<think>...</think>` (including prompt-prefilled `<think>\n`), and delegates to `model.fast_generate` when available (used by `KLM-1.6-Chat`).
+
+### Base-task retention + `boolq` (v4 base vs. v4 SFT vs. old v3 `mini-k3-125m-sft`)
+
+**Measured on the desktop RTX 3090** (`--batch-size 64`, same `lm-eval` harness). Saved to `v4/tests/sft/results_sft_base_tasks.json`, `v4/tests/sft/results_base_boolq.json`, and `v4/tests/sft/results_old_minik3_base_tasks.json`. Old v3 (`D:\python\ml\mini-k3-125m-sft`, 125.9M total / 63.3M active MoE, 2.39B pretrain tokens, 1-epoch `smol-smoltalk` SFT) was evaluated using its built-in exact zero-drop `MoE._dispatch_loop` (FP32 1-step batched vs. `B=1` logit `max_abs = 3.74e-5`).
+
+| Task | Metric | Old v3 `mini-k3-125m-sft` | v4 Base final | v4 SFT final | v4 SFT − Base |
+| --- | --- | ---: | ---: | ---: | ---: |
+| `hellaswag` | `acc` / **`acc_norm`** | 28.67 / **30.01** | 33.35 / **38.75** | 33.42 / **38.21** | +0.07 / **−0.54** |
+| `arc_easy` | **`acc`** / `acc_norm` | **42.76** / 39.56 | **56.94** / 50.13 | **55.60** / 50.29 | **−1.35** / +0.17 |
+| `arc_challenge` | `acc` / **`acc_norm`** | 19.45 / **23.55** | 23.38 / **27.73** | 25.68 / **28.07** | +2.30 / **+0.34** |
+| `sciq` | **`acc`** / `acc_norm` | **72.90** / 65.60 | **84.30** / 74.10 | **81.40** / 74.20 | **−2.90** / +0.10 |
+| `piqa` | **`acc`** / `acc_norm` | **59.74** / 58.87 | **66.49** / 66.38 | **64.80** / 66.00 | **−1.69** / −0.38 |
+| `lambada_openai` | `acc` / `ppl` | 19.41 / 265.13 | 35.13 / 32.66 | 32.23 / 42.13 | −2.89 / +9.47 |
+| `arithmark3` | `acc` / **`acc_norm`** | 38.40 / **38.60** | 36.60 / **36.90** | 37.00 / **36.90** | +0.40 / **0.00** |
+| `boolq` | `acc` | 51.25 | 62.17 | 61.99 | −0.18 |
+
+- SFT v1 preserved base length-normalized accuracy (`acc_norm` within ~0.5 pts; `arc_challenge` raw `acc` +2.30 pts) with the expected raw-continuation shift on `lambada_openai`. `boolq` (~62.0%) sat at the majority-class (`yes`) baseline for both v4 checkpoints.
+- v4 SFT led old v3 by +4.5 to +12.8 points across 7 of 8 tasks and cut LAMBADA perplexity 6× (`265 → 42`).
+
+### Same-harness `ifeval` comparison (541 prompts, greedy, `max_gen_toks=1280`)
+
+**Measured on the desktop RTX 3090.** Saved under `v4/tests/sft/` (`ifeval_minik3.json`, `ifeval_smollm_135m.json`, `ifeval_smollm2_135m.json`, `ifeval_klm16.json`, `ifeval_old_minik3_low.json`, `ifeval_old_minik3_medium.json`). Note: the two SmolLM runs preceded the `HFChatLM` per-row EOS counter fix, so their EOS/cap split is omitted below (decoded text and scores were unaffected).
+
+| Model | Params (non-emb) | Pretrain / Post-train | Prompt strict | Prompt loose | Inst strict | Inst loose | EOS / Cap |
+| --- | --- | --- | ---: | ---: | ---: | ---: | --- |
+| `HuggingFaceTB/SmolLM-135M-Instruct` | 135M (~106M) | 600B + SFT | 10.91% ± 1.34 | 12.38% ± 1.42 | 22.06% | 23.74% | — |
+| Old v3 `mini-k3-125m-sft` (`effort=medium`) | 125.9M (63.3M active) | 2.39B + `smol-smoltalk` | 14.97% ± 1.54 | 17.01% ± 1.62 | 28.30% | 31.06% | 230 / 311 (57.5% cap) |
+| **Mini-K3 v4 SFT** (`think=auto`) | **159M (138M)** | **25B raw (~10B pos) + SFT v1** | **16.64%** ± 1.60 | **18.30%** ± 1.66 | **29.14%** | **30.82%** | 304 / 237 (43.8% cap) |
+| Old v3 `mini-k3-125m-sft` (`effort=low`) | 125.9M (63.3M active) | 2.39B + `smol-smoltalk` | 19.22% ± 1.70 | 21.26% ± 1.76 | 30.10% | 32.37% | 327 / 214 (39.6% cap) |
+| `HuggingFaceTB/SmolLM2-135M-Instruct` | 135M (~106M) | 2T + SmolTalk SFT + DPO | 23.66% ± 1.83 | 24.77% ± 1.86 | 36.57% | 38.85% | — |
+| `MinimaLabs/KLM-1.6-Chat` (`/think`) | 99M | Hybrid + 45B SFT + 6 RL | **58.96%** ± 2.12 | **62.29%** ± 2.09 | **64.87%** | **67.27%** | 406 / 135 (25.0% cap, 46 unclosed `<think>`) |
+
+- `KLM-1.6-Chat` ran all 541 prompts in 46 s via its built-in Triton/CUDA-graph `fast_generate`; its gap below the card's 66.9% is consistent with 135 prompts (46 unclosed `<think>`) hitting the 1,280-token cap on its 4,100-token vocabulary (vs. its default 4,096 cap).
+
+### Qualitative 40-prompt comparison and SFT v1 diagnosis
+
+Gavin tested Mini-K3 v4 SFT interactively across 40 prompts (everyday QA, strict constraints, extraction, grammar/rewriting, emails, simple math/logic, Python, and in-context recall); the same 40 prompts were then run greedy on `SmolLM2-135M-Instruct` and `KLM-1.6-Chat` (`/no_think` and `/think`).
+
+- **Observed SFT v1 defects (traced to `v4/prep/sft.py` and `v4/config.py`):**
+  1. `OpenMathInstruct-1` (12K) leaves `<llm-code>` / `<llm-code-output>` tags in answers, causing hallucinated code outputs on trivial arithmetic (`3 - 2 = 3`, `10 - 3 = 2`, `24 - 3 = 26`). `NuminaMath-TIR` (10K) leaks `import sympy as sp` on non-math recall prompts (secret password lookup).
+  2. Heavy math/reasoning share (~29% of SFT) causes simple lookup questions (`Orange = 83`, `Let A=7, B=12, C=3. What is B?`, `2023 revenue`) to be over-complicated into wrong equations. (Both `SmolLM2-135M-Instruct` and `KLM-1.6-Chat` also exhibited similar math over-complication on `B = 12` / `Orange = 83` / `2023 revenue`.)
+  3. `smol-rewrite` and `smol-summarize` put instructions in the `system` prompt only; moving instructions into the system prompt immediately improved 1-sentence summarization and email rewriting, whereas user-turn requests often copied verbatim or dropped details.
+  4. `<think>` triggers mainly on system prompts (`smoltalk2-systemchats`, `SmallThoughts`) or math/logic riddles (`OpenThink`), and rarely on plain user prompts.
+- **Cross-model perspective:** everyday world-knowledge QA (umbrellas, fridge vs. freezer, bicycles, ice cubes, metal in microwaves) was unreliable across all three ~100–160M models (including 2T-token `SmolLM2-135M-Instruct` and 45B-SFT+RL `KLM-1.6-Chat`). Where `KLM-1.6-Chat` pulled far ahead was strict formatting/constraints, grammar correction, faithful rewriting/emails, state updates (`blue -> green`), non-cheating Python (`find_largest` without `max()`), and simple `/think` arithmetic (~8/9 vs. ~1/9 for Mini-K3 SFT and ~2/9 for SmolLM2).
+- **Assessment (not yet implemented):** v4 pretraining delivered a large base-capability gain over v3, while old v3's `effort=low` (`"Answer briefly."`) still beat v4 SFT on `ifeval` (19.22% vs. 16.64%) via cleaner SFT data and shorter stops. For SFT v2, dropping `OpenMathInstruct-1` and `NuminaMath-TIR`, rebalancing/trimming verbose `smol-smoltalk` and long reasoning traces, moving half of `smol-rewrite`/`smol-summarize` instructions into user turns, and adding custom extraction, constraint, grammar, and grounded-update examples are the highest-leverage next steps.
+
+## 2026-12-27 ? Shared SFT candidate prepared
+
+Gavin selected eight sources and a budget of 500M?650M supervised tokens. Codex verified SHA-256 and lengths for 126 new Hugging Face files (29,616,902,002 bytes) and reused local Smol-Smoltalk and OpenThink hybrid exports. All new data and one-off scripts are gitignored under `v4/data/general_sft/`. See its README, downloads.json, sources.json and summary.json. No change to training defaults or v1 data. Training has not started.
+
+- Selected Nemotron IF-Chat v3 instruction following and chat, ten SmolTalk2 SFT subsets, UltraData-SFT-2605 no_think IF/Knowledge/Code/Math shards, UltraChat train_sft, OpenMathInstruct-2 train_1M GSM8K and augmented GSM8K, KodCode-V1 train Prefill/Algorithm/Data_Structure/Docs instruct and complete, plus the two reused sources. Codex chose shard counts and per-source caps. Selection reads in file order to those caps. No near-duplicate, benchmark contamination or answer-quality audit.
+- Used the project chat format and 32K tokenizer. Discarded overlength rows, screened CJK ranges and malformed tags, and deduplicated exact formatted chats or math/code questions. Moved the instruction into user turns for 26,580 rewrite and 47,181 summary rows, retaining the originals for the other half. Verified unchanged answers. The active files are mixed-rewrite and mixed-summarize. Original editing exports are intermediates.
+- Re-encoded all 1,611,156 chats and verified every saved token, leading EOT, assistant spans, masks and offsets. 2,336,408 direct assistant turns use empty think blocks and 46,198 contain thoughts. Nemotron Chat skips missing user prompts and supervises only the last assistant turn. Two tool-call markers appeared in masked prior turns. The existing v1 tokenizer would lose that masking.
+- Measured 636,801,797 supervised tokens before splitting. The trainer's seed 0, 1% validation split (16,112 chats), one epoch and 32 sequences per update yield 630,408,826 supervised training tokens in 18,852 full updates, excluding nine leftover rows. These are packing results only.
