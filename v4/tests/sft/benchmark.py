@@ -86,6 +86,7 @@ def generate_batch_minik3(
     temperature=0.0,
     top_p=1.0,
     ban_first_id=None,
+    starts_in_think=False,
 ):
     B = len(batch_prompt_ids)
     use_autocast = device.type == "cuda" and dtype != torch.float32
@@ -104,6 +105,7 @@ def generate_batch_minik3(
 
         last_logits = torch.stack(first_logits, dim=0)
         batched_cache, attn_mask = collate_caches(caches, lengths, device)
+        del caches, first_logits
 
         gen_ids = [[] for _ in range(B)]
         done = [False] * B
@@ -145,7 +147,7 @@ def generate_batch_minik3(
 
                 if until:
                     decoded = tokenizer.decode(gen_ids[i], skip_special_tokens=False)
-                    visible, in_think = strip_thinking(decoded)
+                    visible, in_think = strip_thinking(decoded, starts_in_think=starts_in_think)
                     if not in_think:
                         _, hit = truncate_at_until(visible, until)
                         if hit:
@@ -169,7 +171,7 @@ def generate_batch_minik3(
     unclosed = 0
     for i in range(B):
         raw = tokenizer.decode(gen_ids[i], skip_special_tokens=False)
-        visible, in_think = strip_thinking(raw)
+        visible, in_think = strip_thinking(raw, starts_in_think=starts_in_think)
         if in_think:
             unclosed += 1
         visible, _ = truncate_at_until(visible, until)
@@ -273,6 +275,7 @@ class MiniK3ChatLM(MiniK3LM):
                     temperature=temp,
                     top_p=top_p,
                     ban_first_id=self.end_think_id if self.think_mode == "on" else None,
+                    starts_in_think=self.think_mode == "on",
                 )
 
                 self.gen_stats["unclosed_think"] += unclosed

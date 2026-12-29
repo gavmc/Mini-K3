@@ -945,3 +945,7 @@ Gavin selected eight sources and a budget of 500M?650M supervised tokens. Codex 
 - Used the project chat format and 32K tokenizer. Discarded overlength rows, screened CJK ranges and malformed tags, and deduplicated exact formatted chats or math/code questions. Moved the instruction into user turns for 26,580 rewrite and 47,181 summary rows, retaining the originals for the other half. Verified unchanged answers. The active files are mixed-rewrite and mixed-summarize. Original editing exports are intermediates.
 - Re-encoded all 1,611,156 chats and verified every saved token, leading EOT, assistant spans, masks and offsets. 2,336,408 direct assistant turns use empty think blocks and 46,198 contain thoughts. Nemotron Chat skips missing user prompts and supervises only the last assistant turn. Two tool-call markers appeared in masked prior turns. The existing v1 tokenizer would lose that masking.
 - Measured 636,801,797 supervised tokens before splitting. The trainer's seed 0, 1% validation split (16,112 chats), one epoch and 32 sequences per update yield 630,408,826 supervised training tokens in 18,852 full updates, excluding nine leftover rows. These are packing results only.
+
+## 2026-12-28 — Missing reasoning traces in shared SFT
+
+Nemotron IF-Chat v3 and UltraData-SFT contributed no reasoning traces. The converter dropped Nemotron's separate `reasoning_content` field from both IF and Chat. UltraData's `no_think` subsets were selected, excluding its thinking variants. Both datasets retained the final answers with empty `<think>` blocks.
