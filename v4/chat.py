@@ -176,7 +176,7 @@ def print_help():
 
 def main():
     parser = argparse.ArgumentParser(description="Interactive chat with Mini-K3.")
-    parser.add_argument("--ckpt", type=Path, default=Path("runs/general_sft/Mini-K3_general_sft_14000.pt"))
+    parser.add_argument("--ckpt", type=Path, default=Path("runs/general_sft/Mini-K3_general_sft_final.pt"))
     parser.add_argument("--tokenizer", type=Path, default=Path("tokenizer/tokenizer-32K.json"))
     parser.add_argument("--system", type=str, default=None)
     parser.add_argument("--think", choices=["auto", "on", "off"], default="auto")

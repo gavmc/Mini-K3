@@ -112,7 +112,7 @@ class MiniK3LM(TemplateLM):
 
     def _loglikelihood_tokens(self, requests, disable_tqdm=False):
         results = [None] * len(requests)
-        items = []
+        by_inp = {}
 
         
 
@@ -128,40 +128,42 @@ class MiniK3LM(TemplateLM):
             if len(cont_ids) > self.max_len:
                 cont_ids = cont_ids[-self.max_len:]
 
-            inp = (ctx_ids + cont_ids)[:-1][-self.max_len:]
-            items.append((idx, inp, cont_ids, raw))
+            inp = tuple((ctx_ids + cont_ids)[:-1][-self.max_len:])
+            by_inp.setdefault(inp, []).append((idx, cont_ids, raw))
 
-        items.sort(key=lambda item: len(item[1]), reverse=True)
+        items = sorted(by_inp.items(), key=lambda item: len(item[0]), reverse=True)
 
         pbar = tqdm(total=len(items), desc="Scoring", disable=disable_tqdm)
 
         for start in range(0, len(items), self.batch_size):
             chunk = items[start:start + self.batch_size]
-            max_t = len(chunk[0][1])
+            max_t = len(chunk[0][0])
 
             x = torch.zeros((len(chunk), max_t), dtype=torch.long)
-            for row, (_, inp, _, _) in enumerate(chunk):
+            for row, (inp, _) in enumerate(chunk):
                 x[row, :len(inp)] = torch.tensor(inp, dtype=torch.long)
             x = x.to(self._device)
 
             with torch.inference_mode(), torch.autocast(self._device.type, dtype=torch.bfloat16):
                 logits, _ = self.model(x)
 
-            for row, (idx, inp, cont_ids, raw) in enumerate(chunk):
+            for row, (inp, group) in enumerate(chunk):
                 seq_len = len(inp)
-                n_cont = len(cont_ids)
+                for idx, cont_ids, raw in group:
+                    n_cont = len(cont_ids)
 
-                cont_logits = logits[row, seq_len - n_cont:seq_len].float()
-                targets = torch.tensor(cont_ids, dtype=torch.long, device=self._device)
+                    cont_logits = logits[row, seq_len - n_cont:seq_len].float()
+                    targets = torch.tensor(cont_ids, dtype=torch.long, device=self._device)
 
-                log_probs = F.log_softmax(cont_logits, dim=-1)
-                total_lp = log_probs.gather(-1, targets[:, None]).sum().item()
-                is_greedy = bool((cont_logits.argmax(dim=-1) == targets).all().item())
+                    log_probs = F.log_softmax(cont_logits, dim=-1)
+                    total_lp = log_probs.gather(-1, targets[:, None]).sum().item()
+                    is_greedy = bool((cont_logits.argmax(dim=-1) == targets).all().item())
 
-                res = (total_lp, is_greedy)
-                results[idx] = res
-                self.cache_hook.add_partial("loglikelihood", raw, res)
+                    res = (total_lp, is_greedy)
+                    results[idx] = res
+                    self.cache_hook.add_partial("loglikelihood", raw, res)
 
+            del logits
             pbar.update(len(chunk))
 
         pbar.close()

@@ -1,0 +1,24 @@
+{
+  "model": "runs\\general_sft\\Mini-K3_general_sft_final.pt",
+  "think": "off",
+  "apply_chat_template": true,
+  "max_gen_toks": 1024,
+  "limit": null,
+  "gen_stats": {
+    "eos": 984,
+    "until": 0,
+    "length": 335,
+    "unclosed_think": 0
+  },
+  "results": {
+    "gsm8k": {
+      "name": "gsm8k",
+      "alias": "gsm8k",
+      "sample_len": 1319,
+      "exact_match,strict-match": 0.02047005307050796,
+      "exact_match_stderr,strict-match": 0.003900413385915719,
+      "exact_match,flexible-extract": 0.02880970432145565,
+      "exact_match_stderr,flexible-extract": 0.004607484283767468
+    }
+  }
+}
