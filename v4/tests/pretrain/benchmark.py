@@ -52,6 +52,7 @@ class MiniK3LM(TemplateLM):
         batch_size=16,
         max_len=2048,
         prepend_eot=False,
+        chat_format=False,
         device="cuda",
     ):
         super().__init__()
@@ -60,7 +61,9 @@ class MiniK3LM(TemplateLM):
         self._batch_size = batch_size
         self.max_len = max_len
         self.prepend_eot = prepend_eot
+        self.chat_format = chat_format
         self._device = torch.device(device)
+
 
     @property
     def batch_size(self):
@@ -70,19 +73,56 @@ class MiniK3LM(TemplateLM):
     def eot_token_id(self):
         return EOT_ID
 
+    @property
+    def tokenizer_name(self):
+        return "mini_k3_32k"
+
     def tok_encode(self, string, add_special_tokens=None, **kwargs):
         return self.tokenizer.encode(string, add_special_tokens=bool(add_special_tokens)).ids
+
+                
+    def chat_template(self, chat_template=False):
+        return "mini_k3"
+
+
+    def apply_chat_template(
+        self,
+        chat_history,
+        add_generation_prompt=True,
+    ):
+        out = "<|endoftext|>"
+
+        for msg in chat_history:
+            role = msg["role"]
+            content = msg["content"]
+
+            if role == "user":
+                content = content.removesuffix("\nAnswer:")
+
+            if role == "assistant" and "<think>" not in content:
+                content = f"<think>\n</think>\n{content}"
+
+            out += f"<|im_start|>{role}\n{content}<|im_end|>\n"
+
+        if add_generation_prompt:
+            out += "<|im_start|>assistant\n<think>\n</think>\nAnswer: "
+
+        return out
+
 
     def _loglikelihood_tokens(self, requests, disable_tqdm=False):
         results = [None] * len(requests)
         items = []
 
+        
+
         for idx, (raw, ctx_ids, cont_ids) in enumerate(requests):
+
             if not cont_ids:
                 results[idx] = (0.0, True)
                 continue
 
-            if self.prepend_eot and (not ctx_ids or ctx_ids[0] != EOT_ID):
+            if self.prepend_eot and (not ctx_ids or ctx_ids[0] != EOT_ID) and not self.chat_format:
                 ctx_ids = [EOT_ID] + ctx_ids
 
             if len(cont_ids) > self.max_len:
@@ -143,6 +183,7 @@ if __name__ == "__main__":
     parser.add_argument("--limit", type=int, default=None)
     parser.add_argument("--prepend-eot", action="store_true")
     parser.add_argument("--out", type=Path, default=None)
+    parser.add_argument("--chat-format", action="store_true")
     args = parser.parse_args()
 
     model = load_model(args.ckpt)
@@ -151,6 +192,7 @@ if __name__ == "__main__":
         tokenizer_path=args.tokenizer,
         batch_size=args.batch_size,
         prepend_eot=args.prepend_eot,
+        chat_format=args.chat_format
     )
 
     task_manager = TaskManager(include_path=str(Path(__file__).with_name("tasks")))
@@ -159,6 +201,8 @@ if __name__ == "__main__":
         tasks=args.tasks,
         limit=args.limit,
         task_manager=task_manager,
+        apply_chat_template=args.chat_format,
+        fewshot_as_multiturn=args.chat_format,
     )
 
     print(make_table(output))

@@ -524,7 +524,7 @@ class HFChatLM(TemplateLM):
 
 def main():
     parser = argparse.ArgumentParser(description="Run generative SFT benchmarks on Mini-K3 or a HuggingFace model.")
-    parser.add_argument("--ckpt", type=Path, default=Path("runs/sft/Mini-K3_sft_final.pt"))
+    parser.add_argument("--ckpt", type=Path, default=Path("runs/general_sft/Mini-K3_general_sft_14000.pt"))
     parser.add_argument("--hf-model", type=str, default=None, help="HuggingFace model ID to evaluate instead of --ckpt.")
     parser.add_argument("--trust-remote-code", action="store_true")
     parser.add_argument("--tokenizer", type=Path, default=Path("tokenizer/tokenizer-32K.json"))
