@@ -104,6 +104,88 @@ class KDA(nn.Module):
 
         return output, final_state, final_conv_state
 
+    def prefill(self, x, kda_cache, q_cache, k_cache, v_cache, start=True):
+        batch, length, _ = x.shape
+
+        q, q_state = self.q_conv(self.q_proj(x), cache=None if start else q_cache[:batch], output_final_state=True)
+        k, k_state = self.k_conv(self.k_proj(x), cache=None if start else k_cache[:batch], output_final_state=True)
+        v, v_state = self.v_conv(self.v_proj(x), cache=None if start else v_cache[:batch], output_final_state=True)
+
+        q = q.reshape(batch, length, self.n_head, self.dk)
+        k = k.reshape(batch, length, self.n_head, self.dk)
+        v = v.reshape(batch, length, self.n_head, self.dv)
+
+        beta = self.b_proj(x).sigmoid()
+        z = self.a_proj(x).reshape(batch, length, self.n_head, self.dk)
+
+        gate_input = z.float() + self.dt_bias.float().reshape(1, 1, self.n_head, self.dk)
+        g = self.g_min * torch.sigmoid(self.a_log.float().exp()[None, None, :, None] * gate_input)
+
+        output, state = chunk_kda(
+            q=q,
+            k=k,
+            v=v,
+            g=g,
+            beta=beta,
+            initial_state=None if start else kda_cache[:batch],
+            output_final_state=True,
+            use_qk_l2norm_in_kernel=True,
+        )
+
+        kda_cache[:batch].copy_(state)
+        q_cache[:batch].copy_(q_state)
+        k_cache[:batch].copy_(k_state)
+        v_cache[:batch].copy_(v_state)
+
+        output_gate = self.g_proj(x).reshape(batch, length, self.n_head, self.dv)
+        output = self.o_norm(output) * output_gate.sigmoid()
+
+        output = output.reshape(batch, length, self.n_head * self.dv)
+        output = self.o_proj(output)
+
+        return output
+
+    def decode_step(self, x, kda_cache, q_cache, k_cache, v_cache):
+        batch, length, _ = x.shape
+
+        q, q_state = self.q_conv(self.q_proj(x), cache=q_cache, output_final_state=True)
+        k, k_state = self.k_conv(self.k_proj(x), cache=k_cache, output_final_state=True)
+        v, v_state = self.v_conv(self.v_proj(x), cache=v_cache, output_final_state=True)
+
+        q = q.reshape(batch, length, self.n_head, self.dk)
+        k = k.reshape(batch, length, self.n_head, self.dk)
+        v = v.reshape(batch, length, self.n_head, self.dv)
+
+        beta = self.b_proj(x).sigmoid()
+        z = self.a_proj(x).reshape(batch, length, self.n_head, self.dk)
+
+        gate_input = z.float() + self.dt_bias.float().reshape(1, 1, self.n_head, self.dk)
+        g = self.g_min * torch.sigmoid(self.a_log.float().exp()[None, None, :, None] * gate_input)
+
+        output, state = fused_recurrent_kda(
+            q=q,
+            k=k,
+            v=v,
+            g=g,
+            beta=beta,
+            initial_state=kda_cache,
+            output_final_state=True,
+            use_qk_l2norm_in_kernel=True,
+        )
+
+        kda_cache[:batch].copy_(state)
+        q_cache[:batch].copy_(q_state)
+        k_cache[:batch].copy_(k_state)
+        v_cache[:batch].copy_(v_state)
+
+        output_gate = self.g_proj(x).reshape(batch, length, self.n_head, self.dv)
+        output = self.o_norm(output) * output_gate.sigmoid()
+
+        output = output.reshape(batch, length, self.n_head * self.dv)
+        output = self.o_proj(output)
+
+        return output
+
 
 class MLA(nn.Module):
     def __init__(self, d_model, d_c, n_head, d_head):
@@ -195,6 +277,47 @@ class MLA(nn.Module):
         final_cache = c_all if use_cache else None
 
         return output, final_cache
+
+    def prefill(self, x, mla_k_cache, mla_v_cache):
+        B, T, _ = x.shape
+
+        c = self.c_norm(self.c_proj(x))
+        q = self.q_proj(x).reshape(B, T, self.n_head, self.d_head).transpose(1, 2)
+        k = self.k_proj(c).reshape(B, T, self.n_head, self.d_head).transpose(1, 2)
+        v = self.v_proj(c).reshape(B, T, self.n_head, self.d_head).transpose(1, 2)
+
+        q = self.q_norm(q)
+        k = self.k_norm(k)
+
+        output = F.scaled_dot_product_attention(q, k, v, is_causal=True)
+
+        output = output.transpose(1, 2).reshape(B, T, self.width) 
+        output_gate = self.g_proj(x).sigmoid()
+        output = self.o_proj(output * output_gate)
+
+        mla_k_cache[:B, :, :T].copy_(k)
+        mla_v_cache[:B, :, :T].copy_(v)
+
+        return output
+
+    def decode_step(self, x, mla_idx: int, cache, attn_mask):
+        B, T, _ = x.shape
+
+        c = self.c_norm(self.c_proj(x))
+        q = self.q_norm(self.q_proj(x).reshape(B, 1, self.n_head, self.d_head).transpose(1, 2))
+        k = self.k_norm(self.k_proj(c).reshape(B, 1, self.n_head, self.d_head).transpose(1, 2))
+        v = self.v_proj(c).reshape(B, 1, self.n_head, self.d_head).transpose(1, 2)
+
+        k_all, v_all = cache.update_mla(mla_idx, k, v)
+
+        output = F.scaled_dot_product_attention(
+            q, k_all, v_all,
+            attn_mask=attn_mask,
+            is_causal=False,
+        )
+        output = output.transpose(1, 2).reshape(B, 1, self.width)
+        output = self.o_proj(output * self.g_proj(x).sigmoid())
+        return output
 
 
 class MoE(nn.Module):
@@ -298,4 +421,44 @@ class Block(nn.Module):
                 x = x + self.ffns[i](self.ffn_norms[i](x))
 
         return x, new_cache if use_cache else None
+
+    def prefill(self, x, cache, num):
+        mla_k_cache = cache.mla_k_cache[num]
+        mla_v_cache = cache.mla_v_cache[num]
+
+        for i in range(3):
+            kda_idx = num * 3 + i
+            x = x + self.attns[i].prefill(
+                self.attn_norms[i](x),
+                cache.kda_cache[kda_idx],
+                cache.q_conv_cache[kda_idx],
+                cache.k_conv_cache[kda_idx],
+                cache.v_conv_cache[kda_idx],
+            )
+            x = x + self.ffns[i](self.ffn_norms[i](x))
+
+        x = x + self.attns[3].prefill(self.attn_norms[3](x), mla_k_cache, mla_v_cache)
+        x = x + self.ffns[3](self.ffn_norms[3](x))
+
+        return x
+
+    def decode_step(self, x, cache, num, attn_mask):
+
+        for i in range(3):
+            kda_idx = num * 3 + i
+            x = x + self.attns[i].decode_step(
+                self.attn_norms[i](x),
+                cache.kda_cache[kda_idx],
+                cache.q_conv_cache[kda_idx],
+                cache.k_conv_cache[kda_idx],
+                cache.v_conv_cache[kda_idx],
+            )
+            x = x + self.ffns[i](self.ffn_norms[i](x))
+
+        x = x + self.attns[3].decode_step(self.attn_norms[3](x), num, cache, attn_mask)
+        x = x + self.ffns[3](self.ffn_norms[3](x))
+
+        return x
+
+
 

@@ -133,3 +133,28 @@ class MiniK3(nn.Module):
         logits = self.output(x)
 
         return logits, new_cache if use_cache else None
+
+
+    def prefill(self, x, cache):
+        x = self.embedding(x)
+
+        for i, block in enumerate(self.blocks):
+            x = block.prefill(x, cache, i)
+
+        x = self.final_norm(x)
+        cache.cache_pos.fill_(x.shape[1])
+
+        return self.output(x)
+
+    def decode_step(self, x, cache):
+        attn_mask = cache.get_mla_mask()
+
+        x = self.embedding(x)
+
+        for i, block in enumerate(self.blocks):
+            x = block.decode_step(x, cache, i, attn_mask)
+
+        x = self.final_norm(x)
+        cache.cache_pos.add_(1)
+
+        return self.output(x)
